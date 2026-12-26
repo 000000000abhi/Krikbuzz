@@ -54,7 +54,7 @@ docker compose up --build   # nginx :8080 → api1 + api2, Postgres, Redis
 ## Tests
 
 ```bash
-npm test                 # all 41 tests: unit + contract + scale-out
+npm test                 # all 44 tests: unit + contract + scale-out
 npm run test:unit        # cricket rules, scoring, AI guardrails, moderation, rate limiter
 npm run test:contract    # boots the real server and exercises the HTTP + WebSocket contract
 npm run load -- http://localhost:8080 1000 5   # N WebSocket clients, reports delivery and latency
