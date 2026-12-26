@@ -1,0 +1,24 @@
+# Render blueprint: one Docker web service. Point DATABASE_URL at a Neon/Supabase Postgres
+# (Render's free Postgres expires after 30 days). REDIS_URL is optional (Upstash works).
+services:
+  - type: web
+    name: krikbuzz-live
+    runtime: docker
+    plan: starter
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: JWT_SECRET
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: LLM_PROVIDER
+        value: groq
+      - key: LLM_API_KEY
+        sync: false
+      - key: REDIS_URL
+        sync: false

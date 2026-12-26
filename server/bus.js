@@ -6,9 +6,9 @@ import { EventEmitter } from 'node:events';
 const CHANNEL = 'krikbuzz:events';
 const CONTROL = 'krikbuzz:control';
 
-export async function createBus(config) {
+export async function createBus(config, { RedisClass } = {}) {
   if (!config.redisUrl) return createLocalBus();
-  const { default: Redis } = await import('ioredis');
+  const Redis = RedisClass || (await import('ioredis')).default;
   const pub = new Redis(config.redisUrl, { maxRetriesPerRequest: 2 });
   const sub = new Redis(config.redisUrl, { maxRetriesPerRequest: 2 });
   const emitter = new EventEmitter();

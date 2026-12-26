@@ -24,11 +24,11 @@ const RENEW = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('
  * behind a load balancer: they share Postgres, fan out over Redis pub/sub, and elect a
  * single simulator leader with a Redis lock.
  */
-export async function startServer(overrides = {}, { llmFetch, log = console } = {}) {
+export async function startServer(overrides = {}, { llmFetch, log = console, db: sharedDb, RedisClass } = {}) {
   const config = loadConfig(overrides);
-  const db = await createDb(config);
+  const db = sharedDb || (await createDb(config));
   const store = createStore(db);
-  const bus = await createBus(config);
+  const bus = await createBus(config, { RedisClass });
   const auth = createAuth({ store, config });
   await auth.ensureAdmin();
   await store.upsertMatch({ ...DEMO_MATCH, maxOvers: config.demoOvers, status: 'live' });
@@ -127,7 +127,7 @@ export async function startServer(overrides = {}, { llmFetch, log = console } = 
     hub.close();
     await new Promise((resolve) => server.close(resolve));
     await bus.close();
-    await db.close();
+    if (!sharedDb) await db.close();
   }
 
   return { config, store, bus, simulator, server, port, url: `http://127.0.0.1:${port}`, close, isLeader: () => isLeader };
