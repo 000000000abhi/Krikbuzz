@@ -1,0 +1,51 @@
+// Event bus between the producer (simulator / API) and every WebSocket hub instance.
+// Single instance: in-process EventEmitter. Scaled out: Redis pub/sub, so a ball produced
+// on instance A reaches fans connected to instance B.
+import { EventEmitter } from 'node:events';
+
+const CHANNEL = 'krikbuzz:events';
+const CONTROL = 'krikbuzz:control';
+
+export async function createBus(config) {
+  if (!config.redisUrl) return createLocalBus();
+  const { default: Redis } = await import('ioredis');
+  const pub = new Redis(config.redisUrl, { maxRetriesPerRequest: 2 });
+  const sub = new Redis(config.redisUrl, { maxRetriesPerRequest: 2 });
+  const emitter = new EventEmitter();
+  emitter.setMaxListeners(0);
+  await sub.subscribe(CHANNEL, CONTROL);
+  sub.on('message', (channel, raw) => {
+    try {
+      const msg = JSON.parse(raw);
+      emitter.emit(channel === CONTROL ? 'control' : 'event', msg);
+    } catch (err) {
+      console.error('[bus] bad message', err.message);
+    }
+  });
+  return {
+    kind: 'redis',
+    redis: pub,
+    publish: (matchId, payload) => pub.publish(CHANNEL, JSON.stringify({ matchId, payload })),
+    onEvent: (fn) => emitter.on('event', fn),
+    control: (cmd) => pub.publish(CONTROL, JSON.stringify(cmd)),
+    onControl: (fn) => emitter.on('control', fn),
+    async close() {
+      sub.disconnect();
+      pub.disconnect();
+    },
+  };
+}
+
+export function createLocalBus() {
+  const emitter = new EventEmitter();
+  emitter.setMaxListeners(0);
+  return {
+    kind: 'local',
+    redis: null,
+    publish: async (matchId, payload) => emitter.emit('event', { matchId, payload }),
+    onEvent: (fn) => emitter.on('event', fn),
+    control: async (cmd) => emitter.emit('control', cmd),
+    onControl: (fn) => emitter.on('control', fn),
+    async close() {},
+  };
+}
