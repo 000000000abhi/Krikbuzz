@@ -93,6 +93,18 @@ export function createApp(deps) {
     res.json({ match: req.match, scoreboard: await scoreboardFor(req.match) });
   }));
 
+  // One-shot bootstrap for the web client: the current game's balls (the client runs the same
+  // scorecard reducer locally), plus summaries, leaderboard and recent chat.
+  app.get('/api/matches/:id/live', loadMatch, ah(async (req, res) => {
+    const { balls } = await currentGameBalls(req.match.id);
+    const [summaries, leaderboard, chat] = await Promise.all([
+      store.summaries(req.match.id, 4),
+      store.leaderboard(req.match.id, 20),
+      store.recentChat(req.match.id, 50),
+    ]);
+    res.json({ match: req.match, scoreboard: buildScoreboard(req.match, balls, req.match.maxOvers), balls, summaries, leaderboard, chat, serverTime: Date.now() });
+  }));
+
   app.get('/api/matches/:id/scoreboard', loadMatch, ah(async (req, res) => res.json(await scoreboardFor(req.match))));
 
   app.get('/api/matches/:id/scorecard', loadMatch, ah(async (req, res) => {

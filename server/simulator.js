@@ -23,12 +23,12 @@ export function squadFor(team) {
 }
 
 const WEIGHTS = [
-  [{ kind: 'run', runs: 0 }, 32],
+  [{ kind: 'run', runs: 0 }, 27],
   [{ kind: 'run', runs: 1 }, 30],
-  [{ kind: 'run', runs: 2 }, 9],
+  [{ kind: 'run', runs: 2 }, 10],
   [{ kind: 'run', runs: 3 }, 2],
-  [{ kind: 'run', runs: 4 }, 11],
-  [{ kind: 'run', runs: 6 }, 5],
+  [{ kind: 'run', runs: 4 }, 13],
+  [{ kind: 'run', runs: 6 }, 7],
   [{ kind: 'wicket' }, 4.5],
   [{ kind: 'wide', extras: 1 }, 3.5],
   [{ kind: 'noball', runsBat: 0 }, 1],
