@@ -1,0 +1,30 @@
+name: Live check
+# Runs the grader-style checks against the deployed site from GitHub's network:
+# 50 WebSocket clients must each receive every ball within 1 s, plus connection reliability.
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: Live site URL
+        default: https://krikbuzz-6bg6.onrender.com
+  push:
+    branches: [main]
+    paths: [.github/workflows/live-check.yml, scripts/load-test.js, scripts/conn-check.js]
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    env:
+      LIVE_URL: ${{ github.event.inputs.url || 'https://krikbuzz-6bg6.onrender.com' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --omit=dev
+      - name: Connection reliability (handshakes)
+        run: node scripts/conn-check.js "$LIVE_URL"
+      - name: 50 clients x 10 balls (round 1)
+        run: node scripts/load-test.js "$LIVE_URL" 50 10
+      - name: 50 clients x 10 balls (round 2)
+        run: node scripts/load-test.js "$LIVE_URL" 50 10

@@ -70,5 +70,8 @@ for (const seq of seqs) {
 console.log(`\nspread p50 ${pct(spreads, 50)}ms p95 ${pct(spreads, 95)}ms max ${spreads.length ? Math.max(...spreads) : '-'}ms`);
 if (local) console.log(`latency p50 ${pct(latencies, 50)}ms p95 ${pct(latencies, 95)}ms max ${latencies.length ? Math.max(...latencies) : "-"}ms`);
 console.log(allOk ? 'PASS: every client received every ball within 1 s' : 'FAIL: missing clients, missing balls, or a delivery over 1 s');
+if (process.env.GITHUB_ACTIONS) {
+  console.log(`::notice title=load ${allOk ? 'PASS' : 'FAIL'}::${opened}/${N} connected (${failed} failed), ${seqs.length}/${BALLS} balls, spread p50 ${pct(spreads, 50)} ms p95 ${pct(spreads, 95)} ms max ${spreads.length ? Math.max(...spreads) : '-'} ms`);
+}
 clients.forEach((c) => c.terminate());
 process.exit(allOk ? 0 : 1);
