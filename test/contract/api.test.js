@@ -265,10 +265,13 @@ describe('fan chat (M5)', () => {
     const bad = await api('POST', '/api/matches/demo/chat', { text: 'you are a f*cking idiot' }, fan.token);
     assert.equal(bad.status, 422);
     assert.equal(bad.body.error, 'message_blocked');
-    for (let i = 0; i < 3; i += 1) assert.equal((await api('POST', '/api/matches/demo/chat', { text: `msg ${i}` }, fan.token)).status, 201);
+    // Blocked abuse doesn't use up the quota: 4 more accepted messages make 5 in the window.
+    for (let i = 0; i < 4; i += 1) assert.equal((await api('POST', '/api/matches/demo/chat', { text: `msg ${i}` }, fan.token)).status, 201);
     const limited = await api('POST', '/api/matches/demo/chat', { text: 'one too many' }, fan.token);
     assert.equal(limited.status, 429);
     assert.ok(Number(limited.headers.get('retry-after')) >= 1);
+    const abuseWhileLimited = await api('POST', '/api/matches/demo/chat', { text: 'you are a f*cking idiot' }, fan.token);
+    assert.equal(abuseWhileLimited.status, 422, 'abuse is always 422, even when rate limited');
     assert.equal((await api('POST', '/api/matches/demo/chat', { text: 'hi' })).status, 401);
     const history = await api('GET', '/api/matches/demo/chat');
     assert.ok(history.body.messages.some((m) => m.text === 'What a match!'));

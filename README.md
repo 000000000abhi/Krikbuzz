@@ -39,32 +39,38 @@ For client development with hot reload, run `npm run dev` (API on :8080) and `cd
 (Vite on :5173, which proxies `/api` and `/ws`).
 
 To enable the LLM, copy `.env.example` to your environment and set `LLM_PROVIDER` and `LLM_API_KEY`
-(Groq, Gemini, OpenRouter or any OpenAI-compatible endpoint). Without a key every feature still works:
-commentary uses a data-only template, and Ask answers rule-matched questions and refuses the rest.
+(Groq, Gemini, OpenRouter or any OpenAI-compatible endpoint). The AI features (commentary, open-ended
+Ask, moderation, the innings-summary narrative) need a key. Without one the app still runs on its
+deterministic fallbacks: template commentary that contains only ball data, rule-based Ask with
+refusals, and the word filter for chat.
 
-The default admin is `admin@krikbuzz.live` / `admin12345`. Override it with `ADMIN_EMAIL` and
-`ADMIN_PASSWORD`. Signing in as admin shows simulator controls in the UI.
+**Local development only:** the default admin is `admin@krikbuzz.live` / `admin12345`. In production
+(`NODE_ENV=production`, as in the Docker image) that password is never used: if `ADMIN_PASSWORD` is
+unset or public, a random one is generated and printed in the log. A missing or public
+`JWT_SECRET` stops the server from starting. Signing in as admin shows simulator controls in the UI.
 
 ### Running two instances (G1)
 
 ```bash
-docker compose up --build   # nginx :8080 → api1 + api2, Postgres, Redis
+JWT_SECRET=$(openssl rand -hex 24) docker compose up --build   # nginx :8080 → api1 + api2, Postgres, Redis
 ```
 
 ## Tests
 
 ```bash
-npm test                 # all 44 tests: unit + contract + scale-out
+npm test                 # all 68 tests: unit + contract + scale-out (also runs in GitHub Actions)
 npm run test:unit        # cricket rules, scoring, AI guardrails, moderation, rate limiter
 npm run test:contract    # boots the real server and exercises the HTTP + WebSocket contract
-npm run load -- http://localhost:8080 1000 5   # N WebSocket clients, reports delivery and latency
+npm run load -- http://localhost:8080 1000 5   # exits non-zero unless every client got every ball within 1 s
 ```
 
 The contract tests cover health; signup and login (the role in the request body is ignored); 401
 and 403 on `/simulate`; `balls?since` ordering; scoreboard arithmetic; reconnect replay with no
 gaps or duplicates; 50 clients each receiving every ball within 1 s; prediction locking,
-duplicates and 10/3 scoring; chat 201, 422 and 429; and Ask answers and refusals. The scale test
-runs two instances that share one database and Redis.
+duplicates and 10/3 scoring; chat 201, 422 and 429; and Ask answers and refusals. They also cover
+20 parallel duplicate predictions (exactly one accepted), predictions racing the first ball of an
+over (none written after it), a stale `since` resyncing, pruned-history gap signals, and AI
+commentary surviving a reload. The scale test runs two instances that share one database and Redis.
 
 Measured on a laptop, single instance: 1000 concurrent sockets all received every ball, with
 p95 latency of 51 ms and a worst case of 60 ms.
@@ -75,39 +81,45 @@ All bodies are JSON. Auth is `Authorization: Bearer <token>`.
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/api/health` | `{ "status": "ok" }` |
+| GET | `/api/health` | `{ "status": "ok" }`. `/api/health/details` (admin only) shows the instance, simulator and per-purpose LLM stats |
 | POST | `/api/auth/signup` | `{email,password,name}` → 201 `{token,user}`. Always creates a `fan`. |
-| POST | `/api/auth/login` | `{email,password}` → `{token,user}` |
+| POST | `/api/auth/login` | `{email,password}` → `{token,user}`. 10 failed attempts per account per 15 min → 429 |
 | GET | `/api/auth/me` | current user |
 | GET | `/api/matches` | `{ matches: [...] }` with live scoreboard per match |
-| GET | `/api/matches/:id/balls?since=<seq>` | `{ balls: [...] }`: every ball with `seq > since`, ascending |
+| GET | `/api/matches/:id/balls?since=<seq>` | `{ balls: [...], latestSeq, oldestSeq }`: every stored ball with `seq > since`, ascending |
 | GET | `/api/matches/:id/scoreboard` · `/scorecard` · `/live` | derived from stored balls |
-| POST | `/api/matches/:id/predictions` | `{innings, over, bucket}`, bucket `0-5` / `6-10` / `11+`. 201, or 409 `already_predicted` / `over_locked` |
+| POST | `/api/matches/:id/predictions` | `{innings, over, bucket}`, bucket `0-5` / `6-10` / `11+`. 201, or 409 `already_predicted` / `over_locked` / `over_not_open`. Every error includes `open` |
 | GET | `/api/matches/:id/predictions/open` | the over currently open for predictions, plus the share of fans per bucket |
 | GET | `/api/matches/:id/predictions/me` | your predictions and points |
-| GET | `/api/matches/:id/leaderboard` | `{ leaderboard: [{rank,name,points,exact}] }` |
-| POST | `/api/matches/:id/chat` | `{text}` → 201. 429 if rate limited (with `Retry-After`), 422 if blocked by moderation |
+| GET | `/api/matches/:id/leaderboard` | `{ leaderboard: [{rank,name,points,exact,predictions}] }`. Fans with equal points and exact hits share a rank |
+| POST | `/api/matches/:id/chat` | `{text}` → 201. Clear abuse is always 422; otherwise 429 over 5 messages per 10 s (with `Retry-After`), then AI moderation (422) |
 | GET | `/api/matches/:id/chat` | last 50 messages |
-| POST | `/api/matches/:id/ask` | `{question}` → `{ answer, source: data, ai or refusal }` |
+| POST | `/api/matches/:id/ask` | `{question}` → `{ answer, source: data, ai or refusal }`. Only LLM-bound questions are rate limited |
 | GET | `/api/matches/:id/summaries` | AI innings summaries (3 highlights each) |
-| POST | `/api/matches/:id/simulate` | **admin**. `{action}`: `step` (optional `outcome: {runs:4}`, `{wicket:true}` or `{extra:"wide"}`), `pause`, `resume`, `speed` (`intervalMs`), `newgame`, `start`, `stop` |
+| POST | `/api/matches/:id/simulate` | **admin**. `{action}`: `step` (optional `outcome: {runs:4}`, `{wicket:true}` or `{extra:"wide"}`), `pause`, `resume`, `speed` (`intervalMs`), `newgame`, `start`, `stop`. The looping demo can't be stopped, and a pause auto-resumes after 5 min |
 | POST | `/api/matches` | **admin**. Create a match `{id,teamA,teamB,maxOvers}`, then `simulate {action:"start"}` |
 
-**Over numbering:** `over` is 0-based, the same as `ball.over` (`ball.label` "3.2" means over 3, ball 2).
-`innings` is a global counter on the looping demo match (game 1 is innings 1 and 2, game 2 is
-innings 3 and 4, and so on), so every over that is ever predicted is unique.
-`GET /predictions/open` returns the `{innings, over}` that is currently open.
+**Predicting:** fans predict the **next** over only: the first over with no delivery yet. In
+practice that's `{innings: ball.innings, over: ball.over + 1}` from the latest ball, or over 0 of
+the next innings during an innings' last over. `GET /predictions/open` returns it, and every
+prediction error includes it as `open`. `over` is 0-based, like `ball.over` (`ball.label` "3.2" is over 3,
+ball 2). `innings` is the global `ball.innings` counter of the looping demo (game 1 is innings 1 and 2,
+game 2 is 3 and 4, and so on). `1` or `2` is also accepted and means that innings of the current game.
+Numeric strings are accepted.
 
 ### WebSocket
 
 `/ws?matchId=<id>&since=<seq>`. The server sends every stored ball after `since` in order, then
 `{type:"replay_done"}`, then live messages. Leave out `since` to receive live balls only.
+**Only `ball` messages carry `seq`**; filter on `type === "ball"`.
 
 | `type` | payload |
 |---|---|
-| `hello` | `{ latestSeq, since }` |
+| `hello` | `{ latestSeq, oldestSeq, since, resync }`. `resync: true` means your `since` was ahead of the server (e.g. after a reset), so reload the snapshot |
+| `gap` | `{ from, to }`: balls in this range were pruned from history (the demo keeps about 20 games) |
+| `error` | e.g. `{ error: "invalid_since" }` |
 | `ball` | the full ball: `seq`, `innings`, `over`, `label`, `batter`, `bowler`, `runsBat`, `extras`, `extraType`, `isLegal`, `isWicket`, `score{runs,wickets,overs,runRate,target,required}`, `commentary` |
-| `commentary` | `{ seq, text, source: "ai" }`: an AI line that replaces the template line for that ball |
+| `commentary` | `{ ballSeq, text, source: "ai" }`: an AI line that replaces the template line for that ball |
 | `over_complete` | `{ innings, over, runs, bucket }`: predictions for that over are scored |
 | `leaderboard` | `{ leaderboard }` |
 | `chat` | `{ message }` |
@@ -117,13 +129,23 @@ innings 3 and 4, and so on), so every over that is ever predicted is unique.
 
 The app is a single Docker service: API, WebSocket hub, simulator, and the built client.
 
-1. Create a free Postgres on [Neon](https://neon.tech) and copy its connection string.
-   Render's free Postgres expires after 30 days, so don't use it for a deadline in late January.
+1. **Postgres that can run 24/7.** The simulator writes a ball every 2 s, so the database never
+   idles. Neon's free tier caps compute hours, and at this load it is suspended after roughly
+   400 hours, before 31 January. Render's free Postgres expires after 30 days. Use one of these:
+   Supabase's free tier (it pauses only after a week with no activity), Railway Postgres, a paid
+   Neon plan, or Postgres on the same VM.
 2. On Render, create a **Web Service** from this repo (runtime Docker, or use `render.yaml`).
-   Set `DATABASE_URL`, `JWT_SECRET`, `ADMIN_PASSWORD`, `LLM_PROVIDER=groq` and `LLM_API_KEY`.
-3. Use a plan that doesn't sleep (Starter), because the demo simulator must keep running. On the
-   free plan, add an external uptime check against `/api/health` every 5 minutes to stop it
-   sleeping. The simulator resumes from the last stored ball after any restart.
+   Set `DATABASE_URL`, `JWT_SECRET` (the blueprint generates one), `ADMIN_PASSWORD`,
+   `LLM_PROVIDER` and `LLM_API_KEY`.
+3. Use a plan that doesn't sleep (Starter), because the demo simulator must keep running. The
+   simulator resumes from the last stored ball after any restart.
+4. **LLM quota.** Commentary makes one call per ball (up to 30 a minute), and only while at least
+   one fan is connected. On a free tier, give it a separate key or provider
+   (`LLM_COMMENTARY_PROVIDER`, `LLM_COMMENTARY_API_KEY`) or lower `LLM_COMMENTARY_RPM`. Moderation,
+   Ask and summaries each have their own budget and circuit breaker, so a commentary 429 can't
+   switch them off. Check `/api/health/details` as admin.
+5. Check the live link: `npm run load -- https://<your-url> 50 10`, and add your URL at the top of
+   this README.
 
 Any Docker host works the same way (Railway, Fly.io, a VM). WebSockets need no extra setup.
 

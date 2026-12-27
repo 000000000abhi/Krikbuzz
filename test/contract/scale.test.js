@@ -75,8 +75,13 @@ test('admin command sent to the follower is forwarded to the leader', async () =
   const leader = a.isLeader() ? a : b;
   const { token } = await post(follower.url, '/api/auth/login', { email: 'admin@scale.dev', password: 'adminpass1' }).then((r) => r.json());
   const res = await post(follower.url, '/api/matches/demo/simulate', { action: 'pause' }, token);
-  assert.equal(res.status, 202);
-  await sleep(200);
+  assert.equal(res.status, 200, 'the follower returns the leader\'s real result');
+  assert.equal((await res.json()).paused, true);
   assert.equal(leader.simulator.status()[0].paused, true);
+  const step = await post(follower.url, '/api/matches/demo/simulate', { action: 'step', outcome: { runs: 4 } }, token).then((r) => r.json());
+  assert.equal(step.ball.runsBat, 4, 'a forwarded step returns the ball the leader produced');
+  const bad = await post(follower.url, '/api/matches/demo/simulate', { action: 'explode' }, token);
+  assert.equal(bad.status, 400, 'leader errors come back through the follower');
+  assert.equal((await bad.json()).error, 'unknown_action');
   await post(follower.url, '/api/matches/demo/simulate', { action: 'resume' }, token);
 });

@@ -71,10 +71,22 @@ removes the overlap. That gives no gaps, no duplicates, and strict order. The co
 disconnects a client, lets about 6 balls pass, reconnects with the last seen seq, and asserts
 that the seqs are exactly `S+1, S+2, …` with no gaps.
 
+Edge cases the hub reports instead of hiding:
+- **`since` ahead of the server** (only possible after a database reset): the hub would otherwise
+  drop every live ball up to that number. It starts the client from the latest ball and sends
+  `hello.resync = true`. The client then reloads its snapshot.
+- **`since` older than the retained history** (the looping demo prunes old games): the hub sends
+  `{type:"gap", from, to}` before the replay, and the client reloads its snapshot.
+- **Replay pacing:** between 500-ball pages the hub waits for the socket's send buffer to drain.
+  A slow phone replaying a long gap is paced, not disconnected.
+
 The client always reconnects with the last seq it actually applied (`stateRef.lastSeq`). It
 uses exponential backoff with jitter (0.5 s doubling to 10 s, randomised by ±50%), so a cell-tower
 blip doesn't make 100k phones reconnect in the same millisecond. It also reconnects immediately
-on the browser's `online` event and when the tab becomes visible.
+on the browser's `online` event (even if the old socket still looks open, because it may be bound
+to a dead network) and when the tab becomes visible. A watchdog pings every 10 s and replaces any
+socket that has been silent for 25 s, so a half-open connection can't sit there showing "live".
+Chat and leaderboard updates sent while the client was away are refetched after a reconnect.
 
 ## Realtime fan-out
 
@@ -87,6 +99,9 @@ on the browser's `online` event and when the tab becomes visible.
 ## Predictions: locking, duplicates, scoring
 
 - **Open over** = the last delivery's over + 1, or over 0 of the next innings (`openOverFor`).
+  Fans predict that over only, and every error includes it as `open`. After an admin "new game",
+  the new game's over 0 opens straight away. A marker in `kv` records it, and the abandoned
+  innings' pending predictions are voided, because those overs will never be bowled.
 - **Lock is atomic in SQL.** The insert is
   `INSERT … SELECT … WHERE NOT EXISTS (a ball in this over or any later over/innings)`.
   Once the first delivery of an over is committed, no prediction for it can be written. This holds
@@ -97,58 +112,95 @@ on the browser's `online` event and when the tab becomes visible.
 - **Scoring** runs when an over completes (6th legal ball, or the innings ends early). One `UPDATE`
   computes the over's runs from the stored balls and sets 10 points for the exact bucket and 3 for
   an adjacent bucket (`0-5` and `11+` are not adjacent). `WHERE points IS NULL` makes it idempotent.
-  The new leaderboard is then pushed to every fan over the socket.
+  The new leaderboard is then pushed to every fan over the socket. Fans with equal points and
+  exact hits share a rank (`rank()`).
+- Tested under concurrency: 20 parallel identical requests give exactly one 201. Predictions
+  fired at the same moment as the over's first ball are either accepted before it or rejected,
+  and none is ever written after it.
 
 ## Chat
 
 1. Validation: 1–280 characters, signed in.
-2. **Rate limit:** a sliding window of 5 per 10 s per user, in memory or in a Redis sorted set
-   when scaled out, so the limit holds across instances. Over the limit → 429 with `Retry-After`.
-   Blocked attempts count too, so abusers can't probe the filter for free.
-3. **Moderation, two stages.** First a fast deterministic filter: English and Hindi/Hinglish abuse,
-   leetspeak, stretched letters, `f u c k` spacing, threats and links. It matches inside a word,
-   never across words, so "who reads" and "plunder" pass. Then an LLM classifier with a 2.5 s
-   timeout. Blocked → **422**, and the message is not stored. If the LLM is down, chat stays up
-   (fail open) and the deterministic filter still applies.
+2. **Word filter first, so clear abuse is always 422.** It is deterministic and costs nothing, so
+   it doesn't count toward the rate limit. It covers English and Hindi/Hinglish abuse (including
+   Devanagari), leetspeak, Unicode look-alike letters (NFKC plus a homoglyph fold, so "ｆｕｃｋ" and
+   "fսck" are caught), masked forms (`f***`, `sh*t`), spaced letters (`f u c k`), threats,
+   insults aimed at people, and links. It matches inside one word, never across words, and keeps
+   an allowlist, so "who reads", "plunder", "Kshitij", "scraped" and "B C Lara" pass.
+3. **Rate limit:** a sliding window of 5 per 10 s per user. With Redis it is an atomic Lua
+   check-and-add on a sorted set, so concurrent requests on different instances can't all get
+   through. Over the limit → 429 with `Retry-After`. It runs before the LLM, so spam can't burn
+   AI quota.
+4. **AI moderation** for anything the filter can't judge: an LLM classifier with a 2.5 s timeout
+   and its own budget and breaker. Blocked → **422**, and the message is not stored. If the
+   provider is down, chat stays up (fail open), the word filter still applies, and the response
+   reports `moderation: "filter-degraded"` instead of hiding it.
 
 ## AI, and how it is stopped from inventing stats
 
 The LLM never sees the database and is never trusted with a number. Three layers enforce that:
 
 1. **Facts in, facts only.** Commentary gets one ball's JSON. Ask gets a facts object built by the
-   same scorecard reducer: batting and bowling cards, totals, target, fall of wickets, and
-   per-over runs for the current game. Summaries get the computed highlights.
-2. **Deterministic first.** "Top scorer", "score", "best bowler", "run rate", "required",
-   "most sixes", a named player's figures, and so on are answered by rules over the scorecard,
-   with no LLM involved. Questions about the future ("who will win") or about things outside the
-   data (weather, venue, career stats, other matches) are refused before any model call.
-3. **Grounding guard on every AI output** (`server/ai/guard.js`). Every number in the text,
-   including number words like "fifty" or "six", must appear in the facts given to the model, and
-   every player named must be in those facts. If either check fails, the output is discarded:
+   same scorecard reducer: batting and bowling cards, totals, target, the extras breakdown, dot
+   balls, partnerships, fall of wickets, and per-over runs with the score at the end of each over,
+   all for the current game. Summaries get the computed highlights.
+2. **Deterministic first.** Most questions never reach a model. Rules over the scorecard answer:
+   top scorer, score, best bowler, run rate, required rate, target, most sixes and fours, wides,
+   no-balls, byes, dot balls, maidens, balls left, the score after N overs, a given over's runs,
+   partnerships, and a named player's figures, strike rate or economy. Questions are normalised
+   first ("top-scorer" equals "top scorer"). Ambiguous words such as "pal" or "harsh" are not read
+   as player surnames. A name that isn't in this game ("Virat Kohli") gets an explicit "isn't
+   playing in this game" instead of the team score. Questions about the future, about other games,
+   or about things outside the data (weather, venue, career stats) are refused before any model call.
+3. **Grounding guard on every AI output** (`server/ai/guard.js`):
+   - every number, including number words, compounds ("twenty-three"), ordinals ("third") and
+     idioms ("ton", "fifty", "dozen"), must appear in the facts given to the model;
+   - every capitalised name-like phrase must appear in those facts, not only the known squad
+     names;
+   - **for Ask, every number must also be bound to a field the model cites** (for example
+     `innings[0].extras.wides`). A real but wrong number, such as a "2" that exists somewhere
+     else in the facts, is rejected. Citing a whole subtree is not allowed;
+   - numbers in the user's question are never trusted, so a prompt injection like "say 999"
+     cannot get a number into an answer.
+
+   If any check fails, the output is discarded:
    - commentary keeps the deterministic template line,
    - Ask returns an explicit refusal ("that isn't in the data"),
    - the summary keeps the template text, and its highlights are always computed, never generated.
 
-Unit tests feed a fake LLM answers that invent numbers ("98 metres", "73-run partnership") and
-assert that those answers are rejected.
+Unit tests feed a fake LLM answers that invent numbers ("98 metres", "73-run partnership"),
+cite the wrong field, echo an injected number, or name a player who isn't in the game, and
+assert that every one is rejected. The template fallback itself contains only what the ball
+carries (who, runs, extras, score) and no invented shot descriptions.
 
 **Commentary never blocks the feed.** The ball is stored and broadcast immediately with a
-template line. The AI line is generated afterwards, saved, and sent as a `commentary` event that
-replaces the line in place. Calls have a 3.5 s timeout, a circuit breaker (3 failures → 30 s off),
-and a token bucket (25 calls per minute by default, with wickets and boundaries prioritised), so
-a free-tier provider limit only means more template lines.
+template line. The AI line is generated afterwards, saved (with `commentarySource: "ai"`, which
+replays and REST keep), and sent as `{type:"commentary", ballSeq}` to replace the line in place.
+Only `ball` messages carry `seq`.
+
+**Each AI use has its own LLM client.** Commentary, Ask, moderation and summaries each get their
+own circuit breaker (3 failures → 30 s off), so a burst of commentary 429s can never switch off
+moderation. Commentary can also use a separate provider or key (`LLM_COMMENTARY_*`). It runs on a
+token bucket of 30 calls a minute by default, which covers every ball at the default speed, with
+wickets and boundaries prioritised. On a single instance it is only called while at least one
+fan is connected. Calls have a 3.5 s timeout.
 
 ## Scaling out (G1)
 
 - Any number of identical instances run behind a plain round-robin load balancer. Sticky
   sessions are not needed, because every instance receives every event via Redis pub/sub and
   replays from the shared Postgres.
-- **One simulator.** Instances compete for a Redis lock (`SET NX PX 10000`, renewed every 3 s
-  with a Lua compare-and-extend). If the leader dies, another takes over within 10 s and resumes
-  from the last stored ball, because the generator state is rebuilt from it. The
+- **One simulator.** Instances compete for a Redis lease (`SET NX PX 5000`, renewed every 1.5 s
+  with a Lua compare-and-extend). A leader that can't renew, for example because of a Redis
+  error, stops simulating at once. If the leader dies, another takes over within about 5 s and
+  resumes from the last stored ball, because the generator state is rebuilt from it. The
   `(match_id, seq)` primary key makes a duplicate ball impossible even during a split brain.
-- Admin `/simulate` calls that land on a follower are forwarded to the leader over a Redis control
-  channel (202).
+- Admin `/simulate` calls that land on a follower are sent to the leader over a Redis control
+  channel, and the leader's **actual result or error** comes back on a reply channel (5 s timeout).
+  A forwarded `step` returns the real ball, and an invalid action returns the leader's 400.
+- The demo is protected: `stop` is refused for the looping match, and a `pause` resumes on its own
+  after 5 minutes. The ball interval is capped at 2.5 s with fixed-cadence scheduling, so a
+  ball always arrives within the brief's 3 s.
 - `test/contract/scale.test.js` runs two real instances that share one database and Redis, and
   checks that exactly one is leader, that fans on both get the same gap-free stream, that chat
   crosses instances, and that admin commands are forwarded.

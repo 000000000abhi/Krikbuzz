@@ -52,7 +52,9 @@ await new Promise((resolve) => {
 await new Promise((r) => setTimeout(r, 1500));
 
 const seqs = [...recv.keys()].filter((s) => s > start).sort((a, b) => a - b).slice(0, BALLS);
-let allOk = true;
+// Fail unless every client connected, every expected ball arrived, and nothing took over 1 s.
+let allOk = opened === N && failed === 0 && seqs.length === BALLS;
+if (seqs.length < BALLS) console.log(`only ${seqs.length}/${BALLS} balls observed`);
 const spreads = [];
 const latencies = [];
 for (const seq of seqs) {
@@ -61,12 +63,12 @@ for (const seq of seqs) {
   const lastAt = Math.max(...got.map((g) => g.at));
   spreads.push(lastAt - firstAt);
   if (local) got.forEach((g) => latencies.push(g.at - g.ts));
-  const ok = got.length === N && failed === 0;
+  const ok = got.length === N && failed === 0 && lastAt - firstAt <= 1000 && (!local || got.every((g) => g.at - g.ts <= 1000));
   allOk &&= ok;
   console.log(`seq ${seq}: ${got.length}/${N} clients, first→last spread ${lastAt - firstAt}ms${local ? `, max latency ${Math.max(...got.map((g) => g.at - g.ts))}ms` : ''}`);
 }
-console.log(`\nspread p50 ${pct(spreads, 50)}ms p95 ${pct(spreads, 95)}ms max ${Math.max(...spreads)}ms`);
-if (local) console.log(`latency p50 ${pct(latencies, 50)}ms p95 ${pct(latencies, 95)}ms max ${Math.max(...latencies)}ms`);
-console.log(allOk ? 'PASS: every client received every ball' : 'FAIL: some clients missed balls');
+console.log(`\nspread p50 ${pct(spreads, 50)}ms p95 ${pct(spreads, 95)}ms max ${spreads.length ? Math.max(...spreads) : '-'}ms`);
+if (local) console.log(`latency p50 ${pct(latencies, 50)}ms p95 ${pct(latencies, 95)}ms max ${latencies.length ? Math.max(...latencies) : "-"}ms`);
+console.log(allOk ? 'PASS: every client received every ball within 1 s' : 'FAIL: missing clients, missing balls, or a delivery over 1 s');
 clients.forEach((c) => c.terminate());
 process.exit(allOk ? 0 : 1);
