@@ -9,10 +9,12 @@ import { newGameKey } from './simulator.js';
 const ah = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
 export function createApp(deps) {
-  const { config, store, bus, auth, simulate, asker, moderator, chatLimiter, askLimiter, authLimiters, push, health } = deps;
+  const { config, store, bus, auth, simulate, asker, moderator, chatLimiter, askLimiter, authLimiters, push, health, feedReads = new Map() } = deps;
   const app = express();
   app.disable('x-powered-by');
-  app.set('trust proxy', true);
+  // Trust only the proxy hops in front of us (1 = Render/nginx), so a client can't pick its own
+  // req.ip with a forged X-Forwarded-For and dodge per-IP limits.
+  app.set('trust proxy', config.trustProxy);
   app.use(express.json({ limit: '32kb' }));
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -69,6 +71,7 @@ export function createApp(deps) {
     const match = await store.getMatch(req.params.id);
     if (!match) throw new HttpError(404, 'match_not_found', `No match with id "${req.params.id}"`);
     req.match = match;
+    if (req.method === 'GET') feedReads.set(match.id, Date.now()); // someone is following this match
     next();
   });
 
@@ -87,16 +90,15 @@ export function createApp(deps) {
     res.status(201).json(await auth.signup(req.body));
   }));
   app.post('/api/auth/login', ah(async (req, res) => {
-    // Brute-force guard: only failed attempts count, per email.
-    const key = `login:${String(req.body?.email || '').trim().toLowerCase()}`;
-    const state = await authLimiters.loginFail.peek(key);
-    if (!state.allowed) throw tooMany(res, state, 'Too many failed logins for this account, try again later');
-    try {
-      res.json(await auth.login(req.body));
-    } catch (err) {
-      if (err.status === 401) await authLimiters.loginFail.hit(key);
-      throw err;
-    }
+    // Brute-force guard keyed by (client IP, account): an attacker can only lock out their own
+    // attempts, never the real owner. The slot is taken BEFORE the password check, so parallel
+    // guesses can't all slip through; a successful login clears it.
+    const key = `login:${req.ip}|${String(req.body?.email || '').trim().toLowerCase()}`;
+    const rl = await authLimiters.loginFail.hit(key);
+    if (!rl.allowed) throw tooMany(res, rl, 'Too many login attempts for this account from your network, try again later');
+    const result = await auth.login(req.body);
+    await authLimiters.loginFail.reset(key);
+    res.json(result);
   }));
   app.get('/api/auth/me', auth.requireAuth, (req, res) => res.json({ user: req.user }));
 
@@ -134,7 +136,7 @@ export function createApp(deps) {
       store.recentChat(req.match.id, 50),
       store.seqBounds(req.match.id),
     ]);
-    res.json({ match: req.match, scoreboard: buildScoreboard(req.match, balls, req.match.maxOvers), balls, latestSeq: bounds.latestSeq, summaries, leaderboard, chat, serverTime: Date.now() });
+    res.json({ match: req.match, scoreboard: buildScoreboard(req.match, balls, req.match.maxOvers), balls, latestSeq: bounds.latestSeq, open: await openOver(req.match), summaries, leaderboard, chat, serverTime: Date.now() });
   }));
 
   app.get('/api/matches/:id/scoreboard', loadMatch, ah(async (req, res) => res.json(await scoreboardFor(req.match))));
@@ -178,23 +180,29 @@ export function createApp(deps) {
     const bucket = normalizeBucket(req.body?.bucket);
     const open = await openOver(req.match);
     if (!Number.isInteger(innings) || innings < 1) throw new HttpError(400, 'invalid_innings', 'innings must be a positive integer (ball.innings)', { open });
-    if (!Number.isInteger(over) || over < 0 || over >= req.match.maxOvers) {
+    if (!Number.isInteger(over) || over < 0 || over > req.match.maxOvers) {
       throw new HttpError(400, 'invalid_over', `over must be an integer from 0 to ${req.match.maxOvers - 1} (0-based, same as ball.over). The over open now is in "open".`, { open });
     }
     if (!bucket) throw new HttpError(400, 'invalid_bucket', 'bucket must be one of "0-5", "6-10", "11+"', { open });
     // innings is the global ball.innings; 1 or 2 is also accepted as "innings of the current game".
     const game = Math.ceil(open.innings / 2);
     if (innings <= 2 && game > 1) innings += 2 * (game - 1);
+    let overN = over;
+    // "ball.over + 1" during an innings' last over means the next innings' first over.
+    if (overN === req.match.maxOvers && innings + 1 === open.innings && open.over === 0) { innings = open.innings; overN = 0; }
 
-    const before = innings < open.innings || (innings === open.innings && over < open.over);
+    if (overN >= req.match.maxOvers) {
+      throw new HttpError(400, 'invalid_over', `over must be an integer from 0 to ${req.match.maxOvers - 1} (0-based, same as ball.over). The over open now is in "open".`, { open });
+    }
+    const before = innings < open.innings || (innings === open.innings && overN < open.over);
     if (before) throw new HttpError(409, 'over_locked', 'Predictions for this over are locked: it has already started', { open });
-    if (innings !== open.innings || over !== open.over) {
+    if (innings !== open.innings || overN !== open.over) {
       throw new HttpError(409, 'over_not_open', 'You can only predict the next over; see "open"', { open });
     }
 
-    const prediction = await store.insertPrediction({ matchId: req.match.id, userId: req.user.id, innings, over, bucket });
+    const prediction = await store.insertPrediction({ matchId: req.match.id, userId: req.user.id, innings, over: overN, bucket });
     if (!prediction) {
-      const existing = await store.findPrediction(req.match.id, req.user.id, innings, over);
+      const existing = await store.findPrediction(req.match.id, req.user.id, innings, overN);
       if (existing) throw new HttpError(409, 'already_predicted', 'You have already predicted this over', { prediction: existing, open });
       throw new HttpError(409, 'over_locked', 'Predictions for this over are locked: it has already started', { open: await openOver(req.match) });
     }

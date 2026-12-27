@@ -1,6 +1,5 @@
 import crypto from 'node:crypto';
 
-const env = process.env;
 const int = (v, d) => (v === undefined || v === '' || Number.isNaN(Number(v)) ? d : Number(v));
 const bool = (v, d) => (v === undefined || v === '' ? d : ['1', 'true', 'yes', 'on'].includes(String(v).toLowerCase()));
 
@@ -16,7 +15,8 @@ export const PUBLIC_JWT_SECRETS = new Set(['dev-only-secret-change-me', 'change-
 export const PUBLIC_ADMIN_PASSWORDS = new Set(['admin12345', 'change-me', 'password', 'admin']);
 export const MAX_BALL_INTERVAL_MS = 2500; // the brief requires a ball at least every 3 s; leave headroom for I/O
 
-export function loadConfig(overrides = {}, { log = console, production = env.NODE_ENV === 'production' } = {}) {
+export function loadConfig(overrides = {}, { log = console, production = process.env.NODE_ENV === 'production' } = {}) {
+  const env = process.env; // read on every call, never cached at import time
   const provider = (overrides.llmProvider ?? env.LLM_PROVIDER ?? '').toLowerCase();
   const preset = LLM_PRESETS[provider] || {};
   const cfg = {
@@ -35,6 +35,7 @@ export function loadConfig(overrides = {}, { log = console, production = env.NOD
     demoOvers: int(env.DEMO_OVERS, 5),
     keepGames: int(env.KEEP_GAMES, 20),
     demoMaxPauseMs: int(env.DEMO_MAX_PAUSE_MS, 5 * 60_000),
+    trustProxy: env.TRUST_PROXY === undefined || env.TRUST_PROXY === '' ? 1 : /^\d+$/.test(env.TRUST_PROXY) ? Number(env.TRUST_PROXY) : env.TRUST_PROXY,
     chatLimit: int(env.CHAT_LIMIT, 5),
     chatWindowMs: int(env.CHAT_WINDOW_MS, 10_000),
     llm: {
@@ -43,8 +44,8 @@ export function loadConfig(overrides = {}, { log = console, production = env.NOD
       apiKey: env.LLM_API_KEY || '',
       model: env.LLM_MODEL || preset.model || '',
       timeoutMs: int(env.LLM_TIMEOUT_MS, 4000),
-      // 30/min covers every ball at the default 2 s interval; lower it to save quota.
-      maxCommentaryPerMinute: int(env.LLM_COMMENTARY_RPM, 30),
+      // Set below after we know whether commentary has its own key.
+      maxCommentaryPerMinute: env.LLM_COMMENTARY_RPM ? int(env.LLM_COMMENTARY_RPM, 20) : null,
     },
     vapidSubject: env.VAPID_SUBJECT || 'mailto:admin@krikbuzz.live',
     clientDist: env.CLIENT_DIST || './client/dist',
@@ -63,6 +64,12 @@ export function loadConfig(overrides = {}, { log = console, production = env.NOD
     model: env.LLM_COMMENTARY_MODEL || cPreset.model || cfg.llm.model,
   };
   cfg.llmCommentary.enabled = Boolean(cfg.llmCommentary.baseUrl && cfg.llmCommentary.apiKey && cfg.llmCommentary.model);
+  if (cfg.llm.maxCommentaryPerMinute == null) {
+    // With its own key commentary can cover every ball (30/min at 2 s). Sharing one key, it is
+    // held to 20/min so moderation and Ask keep headroom on a typical 30 req/min free tier.
+    const ownKey = cfg.llmCommentary.apiKey && cfg.llmCommentary.apiKey !== cfg.llm.apiKey;
+    cfg.llm.maxCommentaryPerMinute = ownKey ? 30 : 20;
+  }
   cfg.ballIntervalMs = Math.min(MAX_BALL_INTERVAL_MS, Math.max(50, cfg.ballIntervalMs));
 
   if (cfg.production) {
@@ -70,11 +77,11 @@ export function loadConfig(overrides = {}, { log = console, production = env.NOD
       // Anyone could forge an admin token with a secret published in this repo.
       throw new Error('JWT_SECRET must be set to a private value of at least 16 characters in production');
     }
-    if (PUBLIC_ADMIN_PASSWORDS.has(cfg.adminPassword)) {
-      // Never run production with the README's password. A random one keeps the site up.
+    if (PUBLIC_ADMIN_PASSWORDS.has(cfg.adminPassword) || cfg.adminPassword.length < 10) {
+      // Never run production with the README's password or a trivially weak one. A random one
+      // keeps the site up; auth.ensureAdmin prints it (only when no admin exists yet).
       cfg.adminPassword = crypto.randomBytes(12).toString('base64url');
       cfg.adminPasswordGenerated = true;
-      log.warn(`[config] ADMIN_PASSWORD is unset or public; generated a one-off admin password for ${cfg.adminEmail}: ${cfg.adminPassword}`);
     }
     if (!cfg.databaseUrl) {
       log.warn('[config] DATABASE_URL is not set: using embedded PGlite on local disk. Data is lost if this host has an ephemeral filesystem.');

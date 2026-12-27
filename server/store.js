@@ -28,6 +28,14 @@ export function createStore(db) {
       const { rows } = await db.query('SELECT id, email, name, role, created_at FROM users WHERE id = $1', [id]);
       return rows[0] || null;
     },
+    async insertAdminIfAbsent({ email, name, passwordHash }) {
+      const { rows } = await db.query(
+        `INSERT INTO users (email, name, password_hash, role) VALUES ($1, $2, $3, 'admin')
+         ON CONFLICT (email) DO NOTHING RETURNING id`,
+        [email, name, passwordHash],
+      );
+      return rows.length > 0;
+    },
     async upsertAdmin({ email, name, passwordHash }) {
       await db.query(
         `INSERT INTO users (email, name, password_hash, role) VALUES ($1, $2, $3, 'admin')
@@ -145,8 +153,19 @@ export function createStore(db) {
       return rows.map(toPrediction);
     },
     /** Abandoned overs (admin new game) can never be scored, so their pending predictions are voided. */
-    async voidPendingPredictions(matchId, fromInnings) {
-      const r = await db.query('DELETE FROM predictions WHERE match_id = $1 AND innings >= $2 AND points IS NULL', [matchId, fromInnings]);
+    async voidPendingPredictions(matchId, fromInnings, toInningsExclusive) {
+      const r = await db.query(
+        'DELETE FROM predictions WHERE match_id = $1 AND innings >= $2 AND innings < $3 AND points IS NULL',
+        [matchId, fromInnings, toInningsExclusive],
+      );
+      return r.rowCount;
+    },
+    /** Overs after an innings ended early (all out / chase done) will never be bowled. */
+    async voidUnplayedOvers(matchId, innings, afterOver) {
+      const r = await db.query(
+        'DELETE FROM predictions WHERE match_id = $1 AND innings = $2 AND over_no > $3 AND points IS NULL',
+        [matchId, innings, afterOver],
+      );
       return r.rowCount;
     },
     async scoreOver(matchId, innings, over, actualRuns) {

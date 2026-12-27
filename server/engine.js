@@ -36,7 +36,10 @@ export function createEngine({ store, bus, commentator, summarizer, push, log = 
     async afterBall(match, ball) {
       const jobs = [aiCommentary(match, ball)];
       if (ball.overComplete) jobs.push(scoreOver(match, ball));
-      if (ball.inningsComplete) jobs.push(inningsSummary(match, ball));
+      if (ball.inningsComplete) {
+        jobs.push(inningsSummary(match, ball));
+        jobs.push(store.voidUnplayedOvers(match.id, ball.innings, ball.over));
+      }
       if (ball.isWicket && push) jobs.push(push.notifyWicket(ball));
       const results = await Promise.allSettled(jobs);
       for (const r of results) if (r.status === 'rejected') log.error('[engine]', r.reason?.message || r.reason);

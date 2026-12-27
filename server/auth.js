@@ -40,8 +40,18 @@ export function createAuth({ store, config }) {
     return { token: sign(user), user: publicUser(user) };
   }
 
-  async function ensureAdmin() {
-    await store.upsertAdmin({ email: config.adminEmail.toLowerCase(), name: 'Admin', passwordHash: await bcrypt.hash(config.adminPassword, 10) });
+  async function ensureAdmin({ log = console } = {}) {
+    const email = config.adminEmail.toLowerCase();
+    if (config.adminPasswordGenerated) {
+      // A generated password must never overwrite an existing admin: with several instances
+      // (or a restart) each generates a different one. Insert-if-absent is atomic, so exactly
+      // one generated password ever takes effect, and only that one is printed.
+      const created = await store.insertAdminIfAbsent({ email, name: 'Admin', passwordHash: await bcrypt.hash(config.adminPassword, 10) });
+      if (created) log.warn(`[auth] ADMIN_PASSWORD not set: generated admin password for ${email}: ${config.adminPassword}`);
+      else log.warn(`[auth] ADMIN_PASSWORD not set: keeping the existing password for ${email}`);
+      return;
+    }
+    await store.upsertAdmin({ email, name: 'Admin', passwordHash: await bcrypt.hash(config.adminPassword, 10) });
   }
 
   /** Resolves the bearer token to a fresh user row, so role changes take effect immediately. */

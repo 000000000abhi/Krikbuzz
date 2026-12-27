@@ -35,7 +35,7 @@ export async function startServer(overrides = {}, { llmFetch, log = console, db:
   const store = createStore(db);
   const bus = await createBus(config, { RedisClass });
   const auth = createAuth({ store, config });
-  await auth.ensureAdmin();
+  await auth.ensureAdmin({ log });
   await store.upsertMatch({ ...DEMO_MATCH, maxOvers: config.demoOvers, status: 'live' });
   await store.setMatchStatus(DEMO_MATCH.id, 'live'); // the demo match is always live
 
@@ -48,12 +48,14 @@ export async function startServer(overrides = {}, { llmFetch, log = console, db:
     commentary: createLLM(config.llmCommentary, { fetchImpl: llmFetch, log }),
   };
   let hub;
+  const feedReads = new Map(); // matchId -> last time someone read the feed over HTTP
   const commentator = createCommentator({
     llm: llms.commentary,
     perMinute: config.llm.maxCommentaryPerMinute,
     // Single instance: skip AI calls while nobody is watching (the template line still exists).
+    // "Watching" = an open socket, or an HTTP read of the feed in the last minute.
     // With Redis the leader can't see other instances' sockets, so it always generates.
-    hasViewers: (matchId) => bus.kind !== 'local' || !hub || hub.viewers(matchId) > 0,
+    hasViewers: (matchId) => bus.kind !== 'local' || !hub || hub.viewers(matchId) > 0 || Date.now() - (feedReads.get(matchId) || 0) < 60_000,
     log,
   });
   const asker = createAsker({ llm: llms.ask, log });
@@ -64,7 +66,7 @@ export async function startServer(overrides = {}, { llmFetch, log = console, db:
   const askLimiter = createMemoryLimiter({ limit: 30, windowMs: 60_000 }); // LLM-backed questions only
   const authLimiters = {
     signup: createMemoryLimiter({ limit: 60, windowMs: 60_000 }),
-    loginFail: createMemoryLimiter({ limit: 10, windowMs: 15 * 60_000 }),
+    loginFail: createMemoryLimiter({ limit: 10, windowMs: 15 * 60_000 }), // attempts; reset on success
   };
   const push = await createPush({ store, config, log }).catch((err) => {
     log.warn('[push] disabled:', err.message);
@@ -76,7 +78,7 @@ export async function startServer(overrides = {}, { llmFetch, log = console, db:
   const voidAbandoned = simulator.onNewGame;
   simulator.onNewGame = async (matchId, info) => {
     if (voidAbandoned) await voidAbandoned(matchId, info);
-    await store.voidPendingPredictions(matchId, info.abandonedFrom);
+    await store.voidPendingPredictions(matchId, info.abandonedFrom, info.abandonedTo);
   };
 
   // ---------- simulator leadership ----------
@@ -162,7 +164,7 @@ export async function startServer(overrides = {}, { llmFetch, log = console, db:
     uptimeSec: Math.round(process.uptime()),
   });
 
-  const app = createApp({ config, store, bus, auth, simulate, asker, moderator, chatLimiter, askLimiter, authLimiters, push, health });
+  const app = createApp({ config, store, bus, auth, simulate, asker, moderator, chatLimiter, askLimiter, authLimiters, push, health, feedReads });
   const server = http.createServer(app);
   hub = createHub({ server, store, bus, log });
 

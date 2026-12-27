@@ -2,33 +2,52 @@
 
 // Matched inside a single word ("fuuuck", "chutiyapa"), never across word boundaries.
 const STRONG = [
-  'fuck', 'fuk', 'fck', 'fvck', 'phuck', 'shit', 'bitch', 'bastard', 'asshole', 'cunt', 'slut', 'whore', 'retard', 'faggot',
-  'nigger', 'nigga', 'dickhead', 'motherf', 'chutiya', 'chutia', 'chootiya', 'madarchod', 'maderchod', 'madarjaat', 'behenchod',
-  'bhenchod', 'benchod', 'bhosdike', 'bhosdi', 'bhosda', 'gandu', 'harami', 'haramkhor', 'jhatu', 'kamina', 'kutiya', 'tatti',
-  'bhadwa', 'bhadwe', 'lavde', 'lawde', 'lavda', 'lauda', 'chinal', 'randwa', 'chamaar', 'chudai',
+  'fuck', 'fuk', 'fck', 'fcuk', 'fvck', 'phuck', 'shit', 'bitch', 'bastard', 'asshole', 'cunt', 'slut', 'whore', 'retard', 'faggot',
+  'nigger', 'nigga', 'dickhead', 'motherf', 'dumbass', 'wanker', 'chutiy', 'chutia', 'chootiya', 'madarchod', 'maderchod', 'mdrchod',
+  'madarjaat', 'behenchod', 'bhenchod', 'benchod', 'bhosdike', 'bhosdi', 'bhosda', 'gandu', 'harami', 'haramkhor', 'jhatu',
+  'kamina', 'kamine', 'kameena', 'kameen', 'kutiya', 'tatti', 'bhadwa', 'bhadwe', 'chinal', 'randwa', 'chudai',
 ];
-// Matched only as whole words, because they occur inside innocent words ("plunder", "explode").
-const SHORT_TOKENS = ['bsdk', 'stfu', 'kys', 'gtfo', 'dick', 'lund', 'randi', 'lodu', 'lode', 'kutta', 'kutte', 'chut', 'mkc', 'bkl', 'tmkc', 'gaand', 'nudes'];
-// Benign words that contain a STRONG substring.
-const ALLOW = new Set(['kshitij', 'shitij', 'shiitake', 'shitake', 'scunthorpe', 'matsushita']);
+// Matched only as whole words, because they occur inside innocent words or names
+// ("plunder", "Lavdeep", "Chamari", "explode").
+const SHORT_TOKENS = [
+  'bsdk', 'bsdke', 'stfu', 'kys', 'gtfo', 'dick', 'lund', 'randi', 'lodu', 'loda', 'lavde', 'lawde', 'lavda', 'lauda', 'kutta', 'kutte',
+  'chut', 'mkc', 'bkl', 'tmkc', 'bc', 'gaand', 'nudes', 'chamaar', 'chamar', 'bhangi', 'twat', 'prick', 'pussy', 'pakis', 'paki',
+];
+// Benign words (names, cricket terms) that contain a STRONG substring.
+const ALLOW = new Set([
+  'kshitij', 'kshitiz', 'shitij', 'shital', 'harshit', 'harshita', 'hashitha', 'mishit', 'mishits', 'mishitting', 'mishitted',
+  'shiitake', 'shitake', 'scunthorpe', 'matsushita', 'fukrey', 'chudail', 'chudails',
+]);
 // Devanagari abuse (checked on the raw, NFKC-normalised text).
-const DEVANAGARI = ['मादरचोद', 'भेनचोद', 'बहनचोद', 'भोसडी', 'भोसड़ी', 'चूतिया', 'चुतिया', 'गांडू', 'गाँडू', 'रंडी', 'हरामी', 'तेरी माँ', 'तेरी मां', 'लौड़', 'लवडे', 'कुत्ते'];
+const DEVANAGARI = ['मादरचोद', 'भेनचोद', 'बहनचोद', 'भोसडी', 'भोसड़ी', 'चूतिया', 'चुतिया', 'चूतिये', 'गांडू', 'गाँडू', 'रंडी', 'हरामी', 'लौड़', 'लवडे', 'कुत्ते', 'कमीने'];
+const PERSON = '(you|u|ya|him|her|them|ur\\s+family|your\\s+family|ur\\s+mom|your\\s+mom)';
 const PHRASES = [
-  [/\bkill\s+(your|ur)\s*self\b/, 'threat or harassment'],
-  [/\b(i\s*will|i\s*ll|i\s*m\s*going\s*to|im\s*going\s*to|i\s*am\s*going\s*to|gonna)\s+(kill|murder|stab|shoot|beat|hurt)\b/, 'threat or harassment'],
-  [/\bi\s*(will|ll)\s+(kill|murder)\b/, 'threat or harassment'],
+  // Threats need a person as the object, so "gonna kill it in fantasy" or "beat them tonight" pass.
+  [new RegExp(`\\b(kill|murder|stab|hurt|rape)\\s+(your|ur)\\s*self\\b`), 'threat or harassment'],
+  [new RegExp(`\\b(i\\s*will|i\\s*ll|i\\s*m\\s*going\\s*to|im\\s*going\\s*to|i\\s*am\\s*going\\s*to|gonna|will)\\s+(kill|murder|stab|hurt|find)\\s+${PERSON}\\b`), 'threat or harassment'],
+  [/\bi\s+know\s+where\s+(you|u)\s+live\b/, 'threat or harassment'],
   [/\b(you|u)\s+should\s+die\b/, 'threat or harassment'],
   [/\b(hope|wish)\s+(you|u|your|ur)\b.*\bdies?\b/, 'threat or harassment'],
-  [/\bgo\s+die\b/, 'threat or harassment'],
-  [/\bkill\s+all\b/, 'hate speech'],
+  [new RegExp(`\\bgo\\s+die\\b`), 'threat or harassment'],
+  [/\bkill\s+all\s+(the\s+)?(pakistanis|indians|muslims|hindus|christians|sikhs|jews|blacks|whites|aussies|australians|of\s+(them|you))\b/, 'hate speech'],
+  [/\b(muslims|hindus|christians|sikhs|jews|pakistanis|indians|blacks|whites)\s+are\s+(terrorists|dogs|animals|pigs|vermin|scum)\b/, 'hate speech'],
+  [/\bgo\s+back\s+to\s+(pakistan|india|bangladesh|your\s+country)\b/, 'hate speech'],
+  [/\bcurry\s+muncher/, 'hate speech'],
   [/\brap(e|ed|es|ing|ist)\b/, 'threat or harassment'],
-  [/\bteri\s+(maa|ma|behen|bhen|behan)\b/, 'abusive language'],
+  // "teri maa ki" is abusive as a standalone taunt; "teri behen ki shaadi kab hai" is not.
+  [/\bteri\s+(maa|ma|behen|bhen|behan)\s+ki\s*$/, 'abusive language'],
+  [/\bteri\s+(maa|ma|behen|bhen|behan)\s+(ki|ka)\s+(chut|aankh|bhosd|lund)/, 'abusive language'],
   [/\bmaa\s+chud/, 'abusive language'],
-  [/\bbehen\s+ke\s+l/, 'abusive language'],
-  [/\b(you|u|ur|youre|you\s+re)\s*(are|r)?\s*(an?\s+|such\s+an?\s+)?(idiot|moron|loser|stupid|dumb|retard|pathetic|scum|trash|garbage|piece\s+of\s+s)\b/, 'insult'],
-  [/\bgo\s+to\s+hell\b/, 'insult'],
+  [/\bbehen\s+ke\s+(lode|laude|lawde|lavde)/, 'abusive language'],
+  [/\b(you|u)\s+mf\b/, 'abusive language'],
+  [/\bmc\s+bc\b|\bbc\s+mc\b/, 'abusive language'],
+  [/\b(you|u|ur|youre|you\s+re)\s*(are|r)?\s*(an?\s+|such\s+an?\s+)?(idiot|moron|loser|stupid|dumb|retard|pathetic|scum|trash|garbage|clown|piece\s+of\s+s)\b/, 'insult'],
+  [/\b(you|u)\s+suck\b/, 'insult'],
+  [/\bshut\s+up\s+(you|u)\b/, 'insult'],
+  [new RegExp(`\\bgo\\s+to\\s+hell\\s+${PERSON}\\b`), 'insult'],
   [/\bsend\s+nudes\b/, 'sexual content'],
 ];
+const DEVANAGARI_TAUNT = /तेरी\s*(माँ|मां|बहन)\s*की\s*$/;
 // Masked profanity, checked before symbols are stripped: f***, f*ck, sh*t, b!tch, a**hole.
 const MASKED = /\bf[*#@$%]{2,4}(ck|k)?(?![a-z])|\bf[*#@$%]+ck|\bf[*#@$%]?u[*#@$%]+k|\bsh[*#@!1]+t\b|\bb[*#@!1]+tch|\ba[*#@$]{2}hole|\bmotherf[*#@$]+/;
 
@@ -54,7 +73,7 @@ const STRONG_DEDUP = STRONG.map(dedup);
 /** Fast, deterministic first pass. Returns a reason string if the text must be blocked. */
 export function localModeration(text) {
   const { nfkc, folded, spaced, words, dedupWords } = normalizeForModeration(text);
-  if (DEVANAGARI.some((w) => nfkc.includes(w))) return 'abusive language';
+  if (DEVANAGARI.some((w) => nfkc.includes(w)) || DEVANAGARI_TAUNT.test(nfkc.trim())) return 'abusive language';
   if (MASKED.test(folded)) return 'abusive language';
   for (let i = 0; i < words.length; i += 1) {
     if (ALLOW.has(words[i]) || ALLOW.has(dedupWords[i])) continue;
@@ -135,6 +154,9 @@ export function createMemoryLimiter({ limit, windowMs, now = () => Date.now() })
       hits.set(key, arr);
       if (hits.size > 50_000) for (const [k, v] of hits) if (!v.length || t - v[v.length - 1] > windowMs) hits.delete(k);
       return { allowed: true, remaining: limit - arr.length };
+    },
+    async reset(key) {
+      hits.delete(key);
     },
   };
 }

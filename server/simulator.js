@@ -244,6 +244,10 @@ export function nextBall(st, seq, { forced = null, rng = Math.random } = {}) {
     },
     commentary: null,
     ts: Date.now(),
+    // The over fans can predict after this ball (same rule as GET /predictions/open).
+    nextOpenOver: inningsComplete
+      ? { innings: st.innings + 1, over: 0 }
+      : over + 1 >= st.maxOvers ? { innings: st.innings + 1, over: 0 } : { innings: st.innings, over: over + 1 },
   };
 }
 
@@ -326,6 +330,7 @@ export class Simulator {
   async produce(sim, forced) {
     if (!sim.state) return null;
     const draft = structuredClone(sim.state);
+    sim.lastTickAt = Date.now(); // admin steps count too, so the timer never fires right after one
     const ball = this.decorate(nextBall(draft, sim.seq + 1, { forced }));
     try {
       await this.store.insertBall(ball); // persist first: replay must never miss a published ball
@@ -373,7 +378,7 @@ export class Simulator {
         clearTimeout(sim.resumeTimer);
         // The looping demo must stay "always live": a forgotten pause undoes itself.
         if (sim.match.looping && this.config.demoMaxPauseMs > 0) {
-          sim.resumeTimer = setTimeout(() => { sim.paused = false; this.schedule(sim); }, this.config.demoMaxPauseMs);
+          sim.resumeTimer = setTimeout(() => { sim.paused = false; this.schedule(sim, sim.intervalMs); }, this.config.demoMaxPauseMs);
           sim.resumeTimer.unref?.();
         }
         return { ok: true, paused: true, autoResumeMs: sim.match.looping ? this.config.demoMaxPauseMs : null };
@@ -382,7 +387,7 @@ export class Simulator {
         if (!sim) throw simError(409, 'match_not_running', 'Match is not running');
         sim.paused = false;
         clearTimeout(sim.resumeTimer);
-        this.schedule(sim);
+        this.schedule(sim, sim.intervalMs); // a full interval, so fans can still predict the open over
         return { ok: true, paused: false };
       case 'speed': {
         const ms = Math.min(MAX_INTERVAL, Math.max(200, Number(intervalMs) || this.config.ballIntervalMs));
@@ -414,7 +419,9 @@ export class Simulator {
         if (last) {
           // Predictions open for the new game's first over straight away (see openOver in app.js).
           await this.store.kvSet(newGameKey(matchId), { game, innings, afterSeq: last.seq });
-          if (this.onNewGame) await this.onNewGame(matchId, { game, abandonedFrom: last.innings });
+          // Only the abandoned innings' overs are void; the new game's (innings >= `innings`) are kept,
+          // so a second click or a call right after a natural result deletes nothing valid.
+          if (this.onNewGame && !last.gameResult) await this.onNewGame(matchId, { game, abandonedFrom: last.innings, abandonedTo: innings });
         }
         await this.bus.publish(matchId, { type: 'new_game', matchId, game, innings });
         return { ok: true, game, innings };

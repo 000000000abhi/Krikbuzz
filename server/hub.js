@@ -104,8 +104,10 @@ export function createHub({ server, store, bus, log = console }) {
       if (sinceInvalid) sendRaw(client, JSON.stringify({ type: 'error', error: 'invalid_since', message: 'since must be a non-negative integer; streaming live balls only' }));
       let replayed = 0;
       if (since === null) {
-        // Live-only connection: start right after the newest stored ball.
-        client.lastSeq = latestSeq;
+        // Live-only connection. Start one ball back: if the newest stored ball hadn't been
+        // broadcast yet when we subscribed, it arrives through the buffer instead of being lost.
+        // If it was already broadcast before we subscribed, it isn't in the buffer, so no duplicate.
+        client.lastSeq = Math.max(0, latestSeq - 1);
       } else {
         client.lastSeq = since;
         if (oldestSeq && since < oldestSeq - 1) {

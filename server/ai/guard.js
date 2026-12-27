@@ -92,7 +92,23 @@ const COMMON = new Set(('who what which when where why how many much is are was 
   + 'score scores runs run rate most wicket wickets six sixes four fours over overs innings match game team teams player players ball balls left did '
   + 'has have does do in of for to and with by on at after current total target required need needs highest partnership strike economy extras wides '
   + 'wide dot dots last first second please tell me about now so far live hit hits took taken scored brilliant great good well played catch caught '
-  + 'bowled boundary maiden result won win lost chase chasing powerplay death end start new big huge').split(' '));
+  + 'bowled boundary maiden result won win lost chase chasing powerplay death end start new big huge '
+  + 'hey hi hello yo dear quick question thanks thank ok okay just curious siri google alexa claude krikbuzz bro bhai sir please '
+  + 'cracking lovely superb shot magic oh wow what').split(' '));
+
+// Real-world cricketers a model might drift towards. None of them is in this simulated game, so
+// naming one (even in lower case or by surname alone) is always an invention.
+const REAL_PLAYERS = ['kohli', 'virat', 'dhoni', 'tendulkar', 'sachin', 'rohit sharma', 'bumrah', 'jadeja', 'hardik', 'pandya', 'rishabh pant',
+  'shubman', 'ashwin', 'shami', 'siraj', 'suryakumar', 'gavaskar', 'dravid', 'ganguly', 'sehwag', 'yuvraj', 'kapil dev', 'kumble',
+  'babar azam', 'shaheen', 'rizwan', 'smith', 'warner', 'cummins', 'starc', 'maxwell', 'travis head', 'labuschagne', 'joe root', 'stokes',
+  'buttler', 'anderson', 'stuart broad', 'williamson', 'boult', 'rabada', 'de kock', 'rashid khan', 'shakib', 'lara', 'ponting', 'warne'];
+const REAL_RE = new RegExp(`\\b(${REAL_PLAYERS.join('|')})\\b`, 'i');
+
+/** Real-world player names in the text that are not in the facts. */
+export function realPlayersIn(text, factText) {
+  const m = String(text).match(new RegExp(REAL_RE.source, 'gi')) || [];
+  return [...new Set(m.map((x) => x.toLowerCase()))].filter((x) => !factText.toLowerCase().includes(x));
+}
 
 /** Capitalised multi-word name-like spans ("Virat Kohli", "Mumbai Monsoons"). */
 export function nameSpans(text) {
@@ -112,7 +128,7 @@ export function checkGrounded(text, facts, { strictNames = false } = {}) {
   const allowed = factNumbers(facts);
   const badNumbers = [...numbersIn(text)].filter((n) => !allowed.has(n));
   const factText = JSON.stringify(facts);
-  const badPlayers = [...playersIn(text)].filter((p) => !factText.includes(p));
+  const badPlayers = [...[...playersIn(text)].filter((p) => !factText.includes(p)), ...realPlayersIn(text, factText)];
   const badNames = strictNames ? nameSpans(text).filter((s) => !factText.includes(s)) : [];
   return { ok: !badNumbers.length && !badPlayers.length && !badNames.length, badNumbers, badPlayers, badNames };
 }
@@ -129,21 +145,23 @@ export function resolvePath(obj, path) {
   return cur;
 }
 
-const MAX_NUMBERS_PER_CITATION = 12; // citing a whole subtree would whitelist everything in it
+const MAX_NUMBERS_PER_CITATION = 3; // a leaf like 21, "1.4" or "26/1"; a whole row would whitelist all its stats
 
 /**
  * Binding check for Ask: each number in `text` must appear in the value of one of the
  * cited fact paths. Citations that don't resolve, or that point at a large subtree, fail.
  */
 export function checkCitations(text, facts, citations) {
-  const nums = [...numbersIn(text)];
+  // "first innings" / "second innings" are labels, not stats.
+  const nums = [...numbersIn(String(text).replace(/\b(first|second|1st|2nd) innings\b/gi, 'innings'))];
   if (!nums.length) return { ok: true, unbound: [], badCitations: [] };
   if (!Array.isArray(citations) || !citations.length) return { ok: false, unbound: nums, badCitations: [] };
   const bound = new Set();
   const badCitations = [];
   for (const c of citations.slice(0, 20)) {
     const v = resolvePath(facts, c);
-    const vn = v === undefined ? null : factNumbers(v);
+    // Only leaf fields bind numbers: citing an object (a player row, an over row) is rejected.
+    const vn = v === undefined || (v !== null && typeof v === 'object') ? null : factNumbers(v);
     if (!vn || vn.size === 0 || vn.size > MAX_NUMBERS_PER_CITATION) { badCitations.push(c); continue; }
     vn.forEach((n) => bound.add(n));
   }

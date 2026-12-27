@@ -10,6 +10,7 @@ export function commentaryFacts(ball) {
     bowler: ball.bowler,
     batter: ball.batter,
     battingTeam: ball.battingTeam,
+    bowlingTeam: ball.bowlingTeam,
     runsOffBat: ball.runsBat,
     extras: ball.extras,
     extraType: ball.extraType,
@@ -56,7 +57,9 @@ export function createCommentator({ llm, perMinute = 30, hasViewers = () => true
     if (!raw) return null;
     const line = oneLine(raw.split('\n')[0]);
     if (line.length < 8) return null;
-    const verdict = checkGrounded(line, { ...facts, ballNumber: ball.ballInOver }, { strictNames: true });
+    // Players from the squads and real-world names are checked; Title Case exclamations
+    // ("Cracking Shot!") are fine in commentary.
+    const verdict = checkGrounded(line, { ...facts, ballNumber: ball.ballInOver });
     if (!verdict.ok) {
       log.info?.(`[commentary] rejected ungrounded line for seq ${ball.seq}: ${JSON.stringify(verdict)}`);
       return null;
