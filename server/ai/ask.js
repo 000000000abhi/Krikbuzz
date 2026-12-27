@@ -290,7 +290,18 @@ export function ruleAnswer(question, facts) {
   // ---- leaders (restricted to a named team, if any) ----
   const batPool = picked.team ? facts._bat.filter((x) => x.team === picked.team) : facts._bat;
   const bowlPool = picked.team ? facts._bowl.filter((x) => x.team === picked.team) : facts._bowl;
-  if (/(top|highest|leading|best|most) (run )?(scorer|batter|batsman|run getter|individual score)|most runs|who (has )?scored (the )?most|top run/.test(q)) {
+  const bowlingAngle = /\b(conceded|concede|conceding|leaked|given away|expensive|economical|economy|bowler|bowlers|bowling)\b/.test(q);
+  if (bowlingAngle && /(most|highest|worst) .*runs|runs .*most|most expensive|costliest|worst economy|least economical/.test(q)) {
+    const worst = [...bowlPool].sort((x, y) => y.runs - x.runs || x.wickets - y.wickets)[0];
+    if (!worst) return 'No overs have been bowled yet.';
+    return `Most runs conceded so far: ${fmtBowl(worst)} for ${worst.team}.`;
+  }
+  if (bowlingAngle && /(most|best) econom|least runs|fewest runs|cheapest|tightest/.test(q)) {
+    const best = [...bowlPool].filter((b) => b.legalBalls >= 6).sort((x, y) => x.economy - y.economy)[0] || [...bowlPool].sort((x, y) => x.economy - y.economy)[0];
+    if (!best) return 'No overs have been bowled yet.';
+    return `Most economical so far: ${fmtBowl(best)} for ${best.team}.`;
+  }
+  if (!bowlingAngle && /(top|highest|leading|best|most) (run )?(scorer|batter|batsman|run getter|individual score)|most runs|who (has )?scored (the )?most|top run/.test(q)) {
     const pool = /innings/.test(q) ? batPool.filter((b) => b.innings === inn.inningsOfGame) : batPool;
     const top = [...pool].sort((a, b) => b.runs - a.runs || a.balls - b.balls);
     if (!top.length || top[0].runs === 0) return 'Nobody has scored a run off the bat yet in this game.';

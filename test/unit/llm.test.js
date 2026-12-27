@@ -40,3 +40,28 @@ test('disabled LLM never calls the network', async () => {
   const llm = createLLM({ ...cfg, enabled: false }, { fetchImpl: () => { throw new Error('should not be called'); } });
   assert.equal(await llm.chat([]), null);
 });
+
+test('a retired model is skipped: the client moves to the next one and retries at once', async () => {
+  const seen = [];
+  const llm = createLLM({ ...cfg, model: 'old-model', fallbackModels: ['new-model'] }, {
+    log: quiet,
+    fetchImpl: async (_url, init) => {
+      const { model } = JSON.parse(init.body);
+      seen.push(model);
+      if (model === 'old-model') return { ok: false, status: 404, text: async () => '{"error":{"code":"model_not_found"}}' };
+      return okResponse('fresh line');
+    },
+  });
+  assert.equal(await llm.chat([{ role: 'user', content: 'x' }]), 'fresh line');
+  assert.equal(await llm.chat([{ role: 'user', content: 'y' }]), 'fresh line');
+  assert.deepEqual(seen, ['old-model', 'new-model', 'new-model'], 'switches once and stays on the working model');
+  assert.equal(llm.model, 'new-model');
+  assert.equal(llm.stats.failed, 0);
+});
+
+test('reasoning models get room to think; others keep the tight token budget', async () => {
+  const { modelTweaks } = await import('../../server/ai/llm.js');
+  assert.deepEqual(modelTweaks('openai/gpt-oss-20b', 60), { reasoning_effort: 'low', max_tokens: 400 });
+  assert.deepEqual(modelTweaks('qwen/qwen3.8-27b', 60), { reasoning_effort: 'none', max_tokens: 60 });
+  assert.deepEqual(modelTweaks('gpt-4o-mini', 60), { max_tokens: 60 });
+});

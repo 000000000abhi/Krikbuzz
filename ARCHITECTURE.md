@@ -143,7 +143,7 @@ Chat and leaderboard updates sent while the client was away are refetched after 
    check-and-add on a sorted set, so concurrent requests on different instances can't all get
    through. Over the limit → 429 with `Retry-After`. It runs before the LLM, so spam can't burn
    AI quota.
-4. **AI moderation** for anything the filter can't judge: an LLM classifier with a 2.5 s timeout
+4. **AI moderation** for anything the filter can't judge: an LLM classifier with a 6 s timeout
    and its own budget and breaker. Blocked → **422**, and the message is not stored. If the
    provider is down, chat stays up (fail open), the word filter still applies, and the response
    reports `moderation: "filter-degraded"` instead of hiding it.

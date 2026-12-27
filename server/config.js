@@ -4,10 +4,11 @@ const int = (v, d) => (v === undefined || v === '' || Number.isNaN(Number(v)) ? 
 const bool = (v, d) => (v === undefined || v === '' ? d : ['1', 'true', 'yes', 'on'].includes(String(v).toLowerCase()));
 
 const LLM_PRESETS = {
-  groq: { baseUrl: 'https://api.groq.com/openai/v1', model: 'llama-3.1-8b-instant' },
-  gemini: { baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.0-flash' },
-  openrouter: { baseUrl: 'https://openrouter.ai/api/v1', model: 'meta-llama/llama-3.1-8b-instruct' },
-  openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+  // First model is the default; the rest are automatic fallbacks if a model is retired.
+  groq: { baseUrl: 'https://api.groq.com/openai/v1', model: 'qwen/qwen3.8-27b', fallbacks: ['openai/gpt-oss-20b', 'openai/gpt-oss-120b', 'llama-3.3-70b-versatile', 'llama-3.1-8b-instant'] },
+  gemini: { baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-flash', fallbacks: ['gemini-2.0-flash'] },
+  openrouter: { baseUrl: 'https://openrouter.ai/api/v1', model: 'openai/gpt-oss-20b', fallbacks: ['meta-llama/llama-3.3-70b-instruct'] },
+  openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', fallbacks: [] },
 };
 
 // Values that appear in this public repo and therefore must never protect a real deployment.
@@ -48,6 +49,7 @@ export function loadConfig(overrides = {}, { log = console, production = process
       baseUrl: env.LLM_BASE_URL || preset.baseUrl || '',
       apiKey: env.LLM_API_KEY || '',
       model: env.LLM_MODEL || preset.model || '',
+      fallbackModels: preset.fallbacks || [],
       timeoutMs: int(env.LLM_TIMEOUT_MS, 4000),
       // Set below after we know whether commentary has its own key.
       maxCommentaryPerMinute: env.LLM_COMMENTARY_RPM ? int(env.LLM_COMMENTARY_RPM, 20) : null,
@@ -67,6 +69,7 @@ export function loadConfig(overrides = {}, { log = console, production = process
     baseUrl: env.LLM_COMMENTARY_BASE_URL || cPreset.baseUrl || cfg.llm.baseUrl,
     apiKey: env.LLM_COMMENTARY_API_KEY || cfg.llm.apiKey,
     model: env.LLM_COMMENTARY_MODEL || cPreset.model || cfg.llm.model,
+    fallbackModels: cPreset.fallbacks || cfg.llm.fallbackModels || [],
   };
   cfg.llmCommentary.enabled = Boolean(cfg.llmCommentary.baseUrl && cfg.llmCommentary.apiKey && cfg.llmCommentary.model);
   if (cfg.llm.maxCommentaryPerMinute == null) {

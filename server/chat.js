@@ -104,7 +104,7 @@ export function createModerator({ llm, log = console }) {
         { role: 'system', content: MOD_SYSTEM },
         { role: 'user', content: String(text).slice(0, 500) },
       ],
-      { maxTokens: 40, temperature: 0, timeoutMs: 2500 },
+      { maxTokens: 40, temperature: 0, timeoutMs: 6000 },
     );
     // Fail open on provider errors: the local filter already removed the clear-cut abuse,
     // and an LLM outage must not take chat down with it. The response says so.

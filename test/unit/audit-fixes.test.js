@@ -207,3 +207,10 @@ test('commentary budget: 20/min on a shared key, 30/min with its own key; weak a
     process.env = save;
   }
 });
+
+test('bowling questions about "most runs" get bowling answers, not the top scorer', () => {
+  assert.match(ruleAnswer('Which bowler has conceded the most runs?', facts), /^Most runs conceded so far: .* 1\/17/);
+  assert.match(ruleAnswer('who is the most expensive bowler', facts), /^Most runs conceded/);
+  assert.match(ruleAnswer('which bowler has the best economy', facts), /^Most economical so far/);
+  assert.match(ruleAnswer('who has scored the most runs', facts), /^Top scorer so far/);
+});
