@@ -7,7 +7,11 @@ moderated fan chat, AI commentary, and "Ask the match" answers that are grounded
 A built-in simulator keeps an always-live demo match (`demo`) running forever: one ball every
 2 seconds, 5-over innings, then a new game. Teams and players are fictional.
 
-**Live demo:** `<your deployed URL>` · **Architecture and design decisions:** [ARCHITECTURE.md](ARCHITECTURE.md)
+**Live demo:** https://krikbuzz-6bg6.onrender.com · **Architecture and design decisions:** [ARCHITECTURE.md](ARCHITECTURE.md)
+
+The live site runs on Render's free plan with a Supabase Postgres database. It pings itself so the
+free instance doesn't fall asleep. If Render has just restarted it, the first request can take
+about a minute.
 
 ## Features
 
