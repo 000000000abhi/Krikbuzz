@@ -16,12 +16,15 @@ jobs:
     env:
       LIVE_URL: ${{ github.event.inputs.url || 'https://krikbuzz-6bg6.onrender.com' }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
       - run: npm ci --omit=dev
+      - name: Let a deploy triggered by this push finish first
+        if: github.event_name == 'push'
+        run: sleep 300
       - name: Connection reliability (handshakes)
         run: node scripts/conn-check.js "$LIVE_URL"
       - name: 50 clients x 10 balls (round 1)
