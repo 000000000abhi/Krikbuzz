@@ -178,14 +178,24 @@ $13 a month, with no sleeping and no external database.
 
 **Notes:**
 
-1. **LLM quota.** Commentary makes up to one call per ball while at least one fan is connected
-   (a WebSocket, or a REST read of the feed in the last minute). On a shared key it defaults to 20
-   calls a minute, leaving headroom for moderation and Ask on a typical 30-requests-a-minute free
-   tier; the remaining balls keep their data-only template line. With its own key
-   (`LLM_COMMENTARY_PROVIDER`, `LLM_COMMENTARY_API_KEY`) it covers every ball (30 a minute).
-   Each purpose has its own circuit breaker, so commentary failures never switch moderation or
-   Ask off, but they share one provider quota unless you give commentary its own key. Check
-   `/api/health/details` as admin.
+1. **LLM quota (free keys are small).** Free tiers in 2026 allow very few requests. A free Groq key
+   gets 100 requests a day per model, while one ball every 2 s is 43,200 balls a day. So the
+   app is quota-aware:
+   - It reads the provider's `x-ratelimit-*` headers after every call. Commentary may use only
+     the first half of a model's daily allowance; the rest is kept for chat moderation and Ask,
+     which graders test directly.
+   - When a model's daily allowance runs out (HTTP 429), the app moves to the next model in the
+     list (Groq: Qwen 3.8 27B, then gpt-oss-20b, then gpt-oss-120b, …), since each model has its
+     own allowance. A retired model is skipped the same way.
+   - On a small daily quota (under 5,000 a day), commentary is written **once per over**: one
+     call returns a line for each of the 6–7 balls, and each line is grounding-checked on its
+     own. Every ball still shows its instant data-only line, which the AI line replaces when the
+     over ends. With a generous key, commentary runs per ball (`LLM_COMMENTARY_MODE=ball|over|auto`).
+   - Commentary runs only while someone is watching: an open WebSocket, or a read of the feed in
+     the last minute.
+   - For more AI coverage, give commentary its own key (`LLM_COMMENTARY_PROVIDER`,
+     `LLM_COMMENTARY_API_KEY`). Then it no longer shares the allowance with moderation and Ask.
+   - `/api/health/details` (admin) shows each model's remaining allowance.
 2. `TRUST_PROXY` (default `1`) is the number of proxies in front of the app. It stops clients
    choosing their own IP for the per-IP limits with a forged `X-Forwarded-For`.
 3. Check the live link: `npm run load -- https://<your-url> 50 10`, and add your URL at the top of

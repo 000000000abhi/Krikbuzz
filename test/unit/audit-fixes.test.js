@@ -107,7 +107,7 @@ test('moderation reports a degraded stage instead of silently failing open', asy
 // ---------------- LLM isolation ----------------
 test('separate LLM clients have separate circuit breakers', async () => {
   const cfg = { enabled: true, baseUrl: 'https://x', apiKey: 'k', model: 'm', timeoutMs: 20 };
-  const failing = { fetchImpl: async () => ({ ok: false, status: 429 }), log: silent };
+  const failing = { fetchImpl: async () => ({ ok: false, status: 500 }), log: silent };
   const commentary = createLLM(cfg, failing);
   for (let i = 0; i < 4; i += 1) await commentary.chat([]);
   assert.equal(commentary.stats.skipped, 1, 'commentary breaker opened');

@@ -192,14 +192,21 @@ template line. The AI line is generated afterwards, saved (with `commentarySourc
 replays and REST keep), and sent as `{type:"commentary", ballSeq}` to replace the line in place.
 Only `ball` messages carry `seq`.
 
-**Each AI use has its own LLM client.** Commentary, Ask, moderation and summaries each get their
-own circuit breaker (3 failures → 30 s off), so commentary failures never trip moderation's
-breaker. They do share one provider quota unless commentary gets its own key (`LLM_COMMENTARY_*`).
-So commentary is rate-limited by a token bucket: 20 calls a minute on a shared key (headroom
-for moderation and Ask on a 30-per-minute free tier), and 30 a minute, every ball, with its own
-key. Wickets and boundaries are prioritised. On a single instance it is only called while someone
-is watching: an open WebSocket, or a REST read of the feed in the last minute. Calls have a
-3.5 s timeout.
+**Each AI use has its own LLM client and its own circuit breaker** (3 failures → 30 s off), so
+commentary failures never trip moderation's breaker. Free provider quotas are tiny (a free Groq
+key: 100 requests a day per model), so the clients are quota-aware:
+
+- **Shared quota view:** every response's `x-ratelimit-*` headers update one shared record per
+  key and model.
+- **Reserve:** commentary may use only the first half of a model's daily allowance, and summaries
+  the first 80%. Moderation and Ask can use all of it.
+- **Model rotation:** a used-up daily allowance (429) or a retired model (404) moves every client
+  on that key to the next model in the list.
+- **Per-over commentary on small quotas:** one call writes a line for each ball of the over, and
+  each line is grounding-checked against its own ball's data.
+- **Viewers only:** AI commentary is generated only while someone is watching.
+
+The instant template line means the feed never waits on, or depends on, the LLM.
 
 ## Scaling out (G1)
 

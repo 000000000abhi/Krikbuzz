@@ -41,17 +41,20 @@ export async function startServer(overrides = {}, { llmFetch, log = console, db:
 
   // One client per purpose, each with its own circuit breaker: a burst of commentary 429s
   // must never switch off chat moderation or Ask.
+  // Commentary may only spend the first half of a model's daily allowance: the rest is kept
+  // for moderation and Ask, which graders test directly. Summaries keep a smaller reserve.
   const llms = {
     moderation: createLLM(config.llm, { fetchImpl: llmFetch, log }),
     ask: createLLM(config.llm, { fetchImpl: llmFetch, log }),
-    summary: createLLM(config.llm, { fetchImpl: llmFetch, log }),
-    commentary: createLLM(config.llmCommentary, { fetchImpl: llmFetch, log }),
+    summary: createLLM(config.llm, { fetchImpl: llmFetch, log, reserve: 0.2 }),
+    commentary: createLLM(config.llmCommentary, { fetchImpl: llmFetch, log, reserve: config.llm.commentaryReserve }),
   };
   let hub;
   const feedReads = new Map(); // matchId -> last time someone read the feed over HTTP
   const commentator = createCommentator({
     llm: llms.commentary,
     perMinute: config.llm.maxCommentaryPerMinute,
+    mode: config.llm.commentaryMode,
     // Single instance: skip AI calls while nobody is watching (the template line still exists).
     // "Watching" = an open socket, or an HTTP read of the feed in the last minute.
     // With Redis the leader can't see other instances' sockets, so it always generates.
@@ -157,7 +160,8 @@ export async function startServer(overrides = {}, { llmFetch, log = console, db:
     instance: config.instanceId,
     db: db.kind,
     bus: bus.kind,
-    llm: Object.fromEntries(Object.entries(llms).map(([k, l]) => [k, { enabled: l.enabled, provider: l.provider, model: l.model, ...l.stats }])),
+    llm: Object.fromEntries(Object.entries(llms).map(([k, l]) => [k, { enabled: l.enabled, provider: l.provider, model: l.model, reserve: l.reserve, ...l.stats, quota: l.quota() }])),
+    commentaryMode: commentator.mode(),
     simulatorLeader: isLeader,
     simulator: simulator.status(),
     ws: hub ? hub.stats() : null,

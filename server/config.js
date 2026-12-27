@@ -51,6 +51,10 @@ export function loadConfig(overrides = {}, { log = console, production = process
       model: env.LLM_MODEL || preset.model || '',
       fallbackModels: preset.fallbacks || [],
       timeoutMs: int(env.LLM_TIMEOUT_MS, 4000),
+      commentaryMode: ['ball', 'over', 'auto'].includes(env.LLM_COMMENTARY_MODE) ? env.LLM_COMMENTARY_MODE : 'auto',
+      // Commentary may use only the part of a model's daily allowance above this fraction;
+      // the rest is kept for moderation and Ask. 0 when commentary has its own key (below).
+      commentaryReserve: env.LLM_COMMENTARY_RESERVE ? Number(env.LLM_COMMENTARY_RESERVE) : null,
       // Set below after we know whether commentary has its own key.
       maxCommentaryPerMinute: env.LLM_COMMENTARY_RPM ? int(env.LLM_COMMENTARY_RPM, 20) : null,
     },
@@ -77,6 +81,10 @@ export function loadConfig(overrides = {}, { log = console, production = process
     // held to 20/min so moderation and Ask keep headroom on a typical 30 req/min free tier.
     const ownKey = cfg.llmCommentary.apiKey && cfg.llmCommentary.apiKey !== cfg.llm.apiKey;
     cfg.llm.maxCommentaryPerMinute = ownKey ? 30 : 20;
+  }
+  if (cfg.llm.commentaryReserve == null) {
+    const ownKey = cfg.llmCommentary.apiKey && cfg.llmCommentary.apiKey !== cfg.llm.apiKey;
+    cfg.llm.commentaryReserve = ownKey ? 0 : 0.5;
   }
   cfg.ballIntervalMs = Math.min(MAX_BALL_INTERVAL_MS, Math.max(50, cfg.ballIntervalMs));
 

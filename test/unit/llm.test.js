@@ -65,3 +65,77 @@ test('reasoning models get room to think; others keep the tight token budget', a
   assert.deepEqual(modelTweaks('qwen/qwen3.8-27b', 60), { reasoning_effort: 'none', max_tokens: 60 });
   assert.deepEqual(modelTweaks('gpt-4o-mini', 60), { max_tokens: 60 });
 });
+
+// ---------------- quota awareness ----------------
+const { parseDuration, resetQuotas } = await import('../../server/ai/llm.js');
+const { createCommentator } = await import('../../server/ai/commentary.js');
+const { freshInnings, nextBall } = await import('../../server/simulator.js');
+
+function headers(map) {
+  return { get: (k) => (k in map ? String(map[k]) : null) };
+}
+
+test('parses provider reset durations', () => {
+  assert.equal(parseDuration('2m59.56s'), 179_560);
+  assert.equal(parseDuration('1h2m3s'), 3_723_000);
+  assert.equal(parseDuration('120ms'), 120);
+  assert.equal(parseDuration('7'), 7000);
+  assert.equal(parseDuration(null), null);
+});
+
+test('commentary leaves the reserved share of a daily allowance to moderation and Ask', async () => {
+  resetQuotas();
+  let remaining = 100;
+  const fetchImpl = async () => {
+    remaining -= 1;
+    return { ok: true, headers: headers({ 'x-ratelimit-limit-requests': 100, 'x-ratelimit-remaining-requests': remaining }), json: async () => ({ choices: [{ message: { content: 'ok' } }] }) };
+  };
+  const qcfg = { ...cfg, apiKey: 'quota-key', model: 'm1' };
+  const commentary = createLLM(qcfg, { fetchImpl, log: quiet, reserve: 0.5 });
+  const moderation = createLLM(qcfg, { fetchImpl, log: quiet });
+  let made = 0;
+  for (let i = 0; i < 100; i += 1) if (await commentary.chat([])) made += 1;
+  assert.equal(made, 50, 'commentary stops at the reserve');
+  assert.ok(commentary.stats.budgetSkipped > 0);
+  assert.equal(await moderation.chat([]), 'ok', 'moderation can still use the reserved half');
+});
+
+test('a used-up daily allowance (429) moves to the next model, shared by every client on the key', async () => {
+  resetQuotas();
+  const seen = [];
+  const fetchImpl = async (_u, init) => {
+    const { model } = JSON.parse(init.body);
+    seen.push(model);
+    if (model === 'm1') return { ok: false, status: 429, headers: headers({ 'x-ratelimit-remaining-requests': 0, 'retry-after': 3600 }), text: async () => 'Rate limit reached for requests per day (RPD)' };
+    return { ok: true, headers: headers({}), json: async () => ({ choices: [{ message: { content: 'from m2' } }] }) };
+  };
+  const qcfg = { ...cfg, apiKey: 'quota-key-2', model: 'm1', fallbackModels: ['m2'] };
+  const a = createLLM(qcfg, { fetchImpl, log: quiet });
+  const b = createLLM(qcfg, { fetchImpl, log: quiet });
+  assert.equal(await a.chat([]), 'from m2');
+  assert.equal(await b.chat([]), 'from m2');
+  assert.deepEqual(seen, ['m1', 'm2', 'm2'], 'the second client skips the exhausted model without retrying it');
+  assert.equal(a.stats.failed, 0);
+});
+
+test('on a small daily quota, commentary is written once per over, grounded line by line', async () => {
+  const match = { id: 'demo', teamA: 'Mumbai Monsoons', teamB: 'Chennai Cyclones', maxOvers: 5 };
+  const st = freshInnings(match, { game: 1, innings: 1, inningsOfGame: 1 });
+  const balls = [0, 1, 4, 0, 6, 1].map((runs, i) => nextBall(st, i + 1, { forced: { kind: 'run', runs } }));
+  let calls = 0;
+  const llm = {
+    enabled: true,
+    quota: () => [{ model: 'm', limit: 100, retired: false }],
+    chatJson: async (messages) => {
+      calls += 1;
+      const deliveries = JSON.parse(messages[1].content);
+      return { lines: deliveries.map((d) => ({ seq: d.seq, text: d.seq === 3 ? `${d.batter} hits it 99 metres!` : `${d.bowler} to ${d.batter}, ${d.scoreAfterBall}.` })) };
+    },
+  };
+  const c = createCommentator({ llm, mode: 'auto', log: quiet });
+  assert.equal(c.mode(), 'over');
+  const out = [];
+  for (const b of balls) out.push(...(await c.handle(b)));
+  assert.equal(calls, 1, 'one LLM call for the whole over');
+  assert.deepEqual(out.map((o) => o.seq), [1, 2, 4, 5, 6], 'the invented "99 metres" line is dropped');
+});

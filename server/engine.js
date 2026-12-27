@@ -12,10 +12,12 @@ export function createEngine({ store, bus, commentator, summarizer, push, log = 
   }
 
   async function aiCommentary(match, ball) {
-    const text = await commentator.generate(ball);
-    if (!text) return;
-    await store.setCommentary(match.id, ball.seq, text, 'ai');
-    await bus.publish(match.id, { type: 'commentary', ballSeq: ball.seq, text, source: 'ai' });
+    // Per ball, or a whole over at once when the provider's daily quota is small.
+    const lines = await commentator.handle(ball);
+    for (const { seq, text } of lines) {
+      await store.setCommentary(match.id, seq, text, 'ai');
+      await bus.publish(match.id, { type: 'commentary', ballSeq: seq, text, source: 'ai' });
+    }
   }
 
   async function inningsSummary(match, ball) {
