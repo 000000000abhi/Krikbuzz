@@ -19,6 +19,7 @@ export default function Predict({ matchId, open, board, auth, leaderboard, lastO
   useEffect(() => {
     setChoice(null);
     setError(null);
+    setMine(null); // a "Locked in" for the previous over must never hide the new over's buckets
     let cancelled = false;
     api(`/api/matches/${matchId}/predictions/open`, { token: auth?.token })
       .then((r) => {

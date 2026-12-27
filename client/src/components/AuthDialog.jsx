@@ -9,11 +9,23 @@ export default function AuthDialog({ onClose, onAuth }) {
   const dialogRef = useRef(null);
   const firstRef = useRef(null);
 
+  // The parent re-renders on every live ball, so onClose is read through a ref: focus must
+  // move only when the dialog opens/closes or the mode changes, never on a re-render.
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     const prev = document.activeElement;
+    return () => prev?.focus?.();
+  }, []);
+
+  useEffect(() => {
     firstRef.current?.focus();
+  }, [mode]);
+
+  useEffect(() => {
     const onKey = (e) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') onCloseRef.current();
       if (e.key === 'Tab') {
         const f = dialogRef.current.querySelectorAll('button, input');
         const first = f[0];
@@ -23,8 +35,8 @@ export default function AuthDialog({ onClose, onAuth }) {
       }
     };
     document.addEventListener('keydown', onKey);
-    return () => { document.removeEventListener('keydown', onKey); prev?.focus?.(); };
-  }, [onClose, mode]);
+    return () => document.removeEventListener('keydown', onKey);
+  }, []);
 
   const submit = async (e) => {
     e.preventDefault();

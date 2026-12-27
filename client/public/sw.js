@@ -1,9 +1,18 @@
 /* Krikbuzz Live service worker: offline scorecard + wicket push notifications. */
-const SHELL = 'krikbuzz-shell-v1';
+const SHELL = 'krikbuzz-shell-v2';
 const DATA = 'krikbuzz-data-v1';
 
+// Precache the page AND the hashed JS/CSS it references, so offline works after one visit.
+async function precache() {
+  const cache = await caches.open(SHELL);
+  await cache.addAll(['/', '/manifest.webmanifest', '/icon.svg', '/icon-192.png']);
+  const html = await (await cache.match('/')).text();
+  const assets = [...html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map((m) => m[1]);
+  if (assets.length) await cache.addAll(assets);
+}
+
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(SHELL).then((c) => c.addAll(['/', '/manifest.webmanifest', '/icon.svg'])).then(() => self.skipWaiting()));
+  event.waitUntil(precache().then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (event) => {
@@ -74,8 +83,8 @@ self.addEventListener('push', (event) => {
     self.registration.showNotification(data.title, {
       body: data.body,
       tag: data.tag,
-      icon: '/icon.svg',
-      badge: '/icon.svg',
+      icon: '/icon-192.png',
+      badge: '/icon-192.png',
       data: { url: data.url || '/' },
     }),
   );

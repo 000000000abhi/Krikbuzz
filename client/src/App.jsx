@@ -75,8 +75,32 @@ export default function App() {
       .catch((err) => { if (err.status === 401) { setAuth(null); saveAuth(null); } });
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const refreshSide = useCallback(async () => {
+    // Chat and leaderboard updates aren't replayed, so catch up on them after a reconnect.
+    const [chat, lb] = await Promise.all([
+      api(`/api/matches/${encodeURIComponent(matchId)}/chat`).catch(() => null),
+      api(`/api/matches/${encodeURIComponent(matchId)}/leaderboard`).catch(() => null),
+    ]);
+    if (chat) dispatch({ type: 'chat_history', messages: chat.messages });
+    if (lb) dispatch({ type: 'leaderboard', leaderboard: lb.leaderboard });
+  }, [matchId]);
+
   const onMessage = useCallback((msg) => {
     switch (msg.type) {
+      case 'hello':
+        // The server has no ball as new as ours (e.g. it was reset): reload the scorecard.
+        if (msg.resync) load();
+        break;
+      case 'gap':
+        // Some missed balls were pruned from history: the snapshot is the source of truth.
+        load();
+        break;
+      case 'replay_done':
+        if (msg.reconnect) refreshSide();
+        break;
+      case 'fatal':
+        toast({ title: 'Live updates stopped', body: 'This match is no longer available.' });
+        break;
       case 'ball':
         dispatch({ type: 'ball', ball: msg });
         if (msg.isWicket) setAnnouncement(`Wicket! ${msg.dismissed} out. ${msg.battingTeam} ${msg.score.runs} for ${msg.score.wickets}.`);
@@ -84,7 +108,7 @@ export default function App() {
         if (msg.gameResult) toast({ title: 'Match result', body: msg.gameResult, tone: 'accent' });
         break;
       case 'commentary':
-        dispatch({ type: 'commentary', seq: msg.seq, text: msg.text, source: msg.source });
+        dispatch({ type: 'commentary', seq: msg.ballSeq, text: msg.text, source: msg.source });
         break;
       case 'chat':
         dispatch({ type: 'chat', message: msg.message });
@@ -102,7 +126,7 @@ export default function App() {
         break;
       default:
     }
-  }, [toast]);
+  }, [toast, load, refreshSide]);
 
   const wsStatus = useMatchSocket({
     matchId,
@@ -141,7 +165,7 @@ export default function App() {
           <div className="card state-card" role="alert">
             <h2>Couldn't load the match</h2>
             <p className="muted">{state.error}</p>
-            <button type="button" className="btn primary" onClick={() => { dispatch({ type: 'error', error: null }); load(); }}>Try again</button>
+            <button type="button" className="btn primary" onClick={() => { dispatch({ type: 'retry' }); load(); }}>Try again</button>
           </div>
         </main>
       </div>

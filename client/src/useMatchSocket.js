@@ -1,9 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 
+const PING_EVERY_MS = 10_000;
+const SILENCE_LIMIT_MS = 25_000; // a ball arrives every ~2 s and we ping every 10 s
+const FATAL_CODES = new Set([4404, 1008]); // unknown match / policy: retrying can't help
+
 /**
  * Keeps one WebSocket open for a match. On every (re)connect it sends the last seq it has
  * applied, so the server replays exactly the missed balls before live ones. Backoff is
- * exponential with jitter so 100k fans don't reconnect in the same millisecond.
+ * exponential with jitter so 100k fans don't reconnect in the same millisecond, and a
+ * watchdog replaces a half-open socket (e.g. after a wifi -> mobile switch) that would
+ * otherwise sit silently "live".
  */
 export function useMatchSocket({ matchId, enabled, getLastSeq, onMessage }) {
   const [status, setStatus] = useState('connecting');
@@ -18,6 +24,8 @@ export function useMatchSocket({ matchId, enabled, getLastSeq, onMessage }) {
     let attempt = 0;
     let timer = null;
     let stopped = false;
+    let lastMessageAt = Date.now();
+    let connects = 0;
 
     const connect = () => {
       clearTimeout(timer);
@@ -26,38 +34,64 @@ export function useMatchSocket({ matchId, enabled, getLastSeq, onMessage }) {
         setStatus('offline');
         return;
       }
-      setStatus(attempt === 0 ? 'connecting' : 'reconnecting');
+      setStatus(attempt === 0 && connects === 0 ? 'connecting' : 'reconnecting');
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const since = lastSeqRef.current();
-      ws = new WebSocket(`${proto}//${window.location.host}/ws?matchId=${encodeURIComponent(matchId)}&since=${since}`);
-      ws.onmessage = (ev) => {
+      const socket = new WebSocket(`${proto}//${window.location.host}/ws?matchId=${encodeURIComponent(matchId)}&since=${since}`);
+      ws = socket;
+      const isReconnect = connects > 0;
+      connects += 1;
+      lastMessageAt = Date.now();
+      socket.onmessage = (ev) => {
+        lastMessageAt = Date.now();
         let msg;
         try { msg = JSON.parse(ev.data); } catch { return; }
         if (msg.type === 'replay_done') {
           attempt = 0;
           setStatus('live');
+          msg.reconnect = isReconnect;
         }
         handler.current(msg);
       };
-      ws.onclose = () => {
-        if (stopped) return;
+      socket.onclose = (ev) => {
+        if (stopped || socket !== ws) return;
+        if (FATAL_CODES.has(ev.code)) {
+          setStatus('offline');
+          handler.current({ type: 'fatal', code: ev.code, reason: ev.reason });
+          return;
+        }
         attempt += 1;
         const delay = Math.min(10_000, 500 * 2 ** Math.min(attempt, 5)) * (0.5 + Math.random() / 2);
         setStatus(navigator.onLine ? 'reconnecting' : 'offline');
         timer = setTimeout(connect, delay);
       };
-      ws.onerror = () => ws.close();
+      socket.onerror = () => socket.close();
     };
 
-    const kick = () => {
-      if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
-        attempt = 0;
+    const reconnectNow = () => {
+      attempt = 0;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.close(); // onclose schedules a fast reconnect
+      } else if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
         connect();
       }
     };
+    const onOnline = () => reconnectNow(); // the old socket may be bound to a dead network
     const onOffline = () => setStatus('offline');
-    const onVisible = () => { if (document.visibilityState === 'visible') kick(); };
-    window.addEventListener('online', kick);
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (!ws || ws.readyState !== WebSocket.OPEN || Date.now() - lastMessageAt > SILENCE_LIMIT_MS) reconnectNow();
+    };
+    const watchdog = setInterval(() => {
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      if (Date.now() - lastMessageAt > SILENCE_LIMIT_MS) {
+        ws.close();
+        return;
+      }
+      try { ws.send(JSON.stringify({ type: 'ping' })); } catch { /* closing */ }
+    }, PING_EVERY_MS);
+
+    window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
     document.addEventListener('visibilitychange', onVisible);
     connect();
@@ -65,7 +99,8 @@ export function useMatchSocket({ matchId, enabled, getLastSeq, onMessage }) {
     return () => {
       stopped = true;
       clearTimeout(timer);
-      window.removeEventListener('online', kick);
+      clearInterval(watchdog);
+      window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
       document.removeEventListener('visibilitychange', onVisible);
       if (ws) ws.close();

@@ -20,11 +20,15 @@ export function reducer(state, action) {
   switch (action.type) {
     case 'loaded': {
       const { match, balls, summaries, leaderboard, chat, __offline } = action.data;
-      const lastSeq = balls.length ? balls[balls.length - 1].seq : Math.max(state.lastSeq, action.data.scoreboard?.lastSeq || 0);
+      const lastSeq = balls.length ? balls[balls.length - 1].seq : (action.data.latestSeq ?? action.data.scoreboard?.lastSeq ?? 0);
       return { ...state, status: 'ready', error: null, offlineSnapshot: Boolean(__offline), match, balls, lastSeq, summaries, leaderboard, chat };
     }
     case 'error':
       return state.status === 'ready' ? state : { ...state, status: 'error', error: action.error };
+    case 'retry':
+      return { ...state, status: 'loading', error: null };
+    case 'chat_history':
+      return { ...state, chat: action.messages.slice(-MAX_CHAT) };
     case 'ball': {
       const ball = action.ball;
       if (ball.seq <= state.lastSeq) return state; // duplicate or already applied

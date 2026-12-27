@@ -6,6 +6,7 @@
   --text: #e8edf7;
   --muted: #93a0b8;
   --accent: #f43f5e;
+  --accent-strong: #e11d48; /* white text on this is 4.7:1 (WCAG AA) */
   --accent-2: #fbbf24;
   --good: #22c55e;
   --four: #3b82f6;
@@ -26,6 +27,7 @@
     --text: #0f172a;
     --muted: #5b6579;
     --accent: #e11d48;
+    --accent-strong: #be123c;
     --accent-2: #b45309;
     --good: #15803d;
     --four: #1d4ed8;
@@ -89,7 +91,7 @@ h1, h2, p { margin: 0; }
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; border: 1px solid transparent; border-radius: 10px; padding: 10px 16px; font-weight: 700; cursor: pointer; min-height: 44px; transition: transform 0.05s, background 0.15s; }
 .btn:active { transform: scale(0.98); }
 .btn:disabled { opacity: 0.55; cursor: not-allowed; }
-.btn.primary { background: var(--accent); color: #fff; }
+.btn.primary { background: var(--accent-strong); color: #fff; }
 .btn.ghost { background: transparent; border-color: var(--border); }
 .btn.ghost.on { border-color: var(--accent-2); color: var(--accent-2); }
 .btn.small { padding: 6px 10px; min-height: 36px; font-size: 13px; }
@@ -139,10 +141,10 @@ h1, h2, p { margin: 0; }
 .chip.dot { color: var(--muted); }
 .chip.four { background: var(--four); border-color: var(--four); color: #fff; }
 .chip.six { background: var(--six); border-color: var(--six); color: #fff; }
-.chip.w { background: var(--accent); border-color: var(--accent); color: #fff; }
+.chip.w { background: var(--accent-strong); border-color: var(--accent-strong); color: #fff; }
 .chip.extra { color: var(--accent-2); border-color: color-mix(in srgb, var(--accent-2) 50%, var(--border)); }
 .flash { position: absolute; right: 16px; top: 44px; font-weight: 900; font-size: 28px; letter-spacing: 0.05em; padding: 4px 12px; border-radius: 10px; color: #fff; animation: pop 1.6s ease-out forwards; pointer-events: none; }
-.flash-W { background: var(--accent); }
+.flash-W { background: var(--accent-strong); }
 .flash-4 { background: var(--four); }
 .flash-6 { background: var(--six); }
 @keyframes pop { 0% { transform: scale(0.6); opacity: 0; } 15% { transform: scale(1.1); opacity: 1; } 70% { opacity: 1; } 100% { transform: scale(1); opacity: 0; } }

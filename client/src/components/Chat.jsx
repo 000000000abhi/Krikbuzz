@@ -62,20 +62,25 @@ export default function Chat({ matchId, messages, auth, onNeedLogin }) {
           ))
         )}
       </div>
-      <form className="chat-form" onSubmit={send}>
-        <label htmlFor="chat-input" className="sr-only">Message</label>
-        <input
-          id="chat-input"
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          maxLength={280}
-          placeholder={auth ? 'Cheer your team…' : 'Sign in to chat'}
-          autoComplete="off"
-          onFocus={() => { if (!auth) onNeedLogin(); }}
-        />
-        <button type="submit" className="btn primary" disabled={busy || (auth && !text.trim())}>{busy ? '…' : 'Send'}</button>
-      </form>
-      <p className="muted tiny">{text.length}/280 · 5 messages per 10 seconds · AI-moderated</p>
+      {auth ? (
+        <>
+          <form className="chat-form" onSubmit={send}>
+            <label htmlFor="chat-input" className="sr-only">Message</label>
+            <input
+              id="chat-input"
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              maxLength={280}
+              placeholder="Cheer your team…"
+              autoComplete="off"
+            />
+            <button type="submit" className="btn primary" disabled={busy || !text.trim()}>{busy ? '…' : 'Send'}</button>
+          </form>
+          <p className="muted tiny">{text.length}/280 · 5 messages per 10 seconds · AI-moderated</p>
+        </>
+      ) : (
+        <button type="button" className="btn primary block" onClick={onNeedLogin}>Sign in to chat</button>
+      )}
       {error && <p className="error" role="alert">{error}</p>}
     </div>
   );
