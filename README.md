@@ -22,7 +22,7 @@ A built-in simulator keeps an always-live demo match (`demo`) running forever: o
 | M7 Mobile-first UI, loading/empty/error states, keyboard and screen reader | `client/` |
 | G1 Two instances behind a load balancer with Redis pub/sub | `docker-compose.yml`, `test/contract/scale.test.js` |
 | G2 AI innings summary with 3 highlights | `server/ai/summary.js` |
-| Bonus: wicket push notifications, offline PWA scorecard, voice Ask | `server/push.js`, `client/public/sw.js`, `client/src/components/Ask.jsx` |
+| Bonus: wicket alerts (Web Push in the background, plus on-page and local notifications while the app is open, with a test alert on enable), offline PWA scorecard, voice Ask | `server/push.js`, `client/public/sw.js`, `client/src/components/Ask.jsx` |
 
 ## Quick start
 
@@ -74,6 +74,21 @@ commentary surviving a reload. The scale test runs two instances that share one 
 
 Measured on a laptop, single instance: 1000 concurrent sockets all received every ball, with
 p95 latency of 51 ms and a worst case of 60 ms.
+
+### Wicket alerts
+
+Turn them on with the bell in the header:
+- **Test alert.** The browser subscribes to Web Push and the server sends a test alert straight away.
+- **Background alerts.** Each wicket is pushed even when Krikbuzz is closed.
+- **Open-app alerts.** While the app is open, every wicket also shows an on-page alert. When the
+  tab is in the background, it raises a system notification without any push service, using
+  the same tag as the server's push, so a fan never gets both.
+- **When background push is unavailable**, the app says why instead of hanging:
+  - iPhone needs the app added to the Home Screen first;
+  - Brave needs "Use Google services for push messaging" turned on;
+  - some office networks block the push service.
+- **No notification at all?** Check the OS notification settings for the browser, such as
+  Windows Focus Assist.
 
 ## API
 

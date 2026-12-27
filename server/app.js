@@ -275,6 +275,12 @@ export function createApp(deps) {
     await push.subscribe(req.match.id, req.body?.subscription);
     res.status(201).json({ ok: true });
   }));
+  app.post('/api/push/test', ah(async (req, res) => {
+    if (!push) throw new HttpError(503, 'push_unavailable', 'Push is not configured');
+    const rl = await authLimiters.signup.hit(`pushtest:${req.ip}`);
+    if (!rl.allowed) throw tooMany(res, rl, 'Too many test alerts');
+    res.json(await push.sendTest(String(req.body?.endpoint || '')));
+  }));
   app.delete('/api/push', ah(async (req, res) => {
     if (push && req.body?.endpoint) await push.unsubscribe(String(req.body.endpoint));
     res.json({ ok: true });

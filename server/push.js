@@ -30,6 +30,15 @@ export async function createPush({ store, config, log = console }) {
       await store.savePushSubscription(matchId, { endpoint: sub.endpoint, keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth } });
     },
     unsubscribe: (endpoint) => store.deletePushSubscription(endpoint),
+    /** Sends a test alert to one stored subscription so a fan can confirm alerts reach them. */
+    async sendTest(endpoint) {
+      const sub = await store.pushSubscriptionByEndpoint(endpoint);
+      if (!sub) throw Object.assign(new Error('subscription not found'), { status: 404, code: 'subscription_not_found' });
+      const payload = JSON.stringify({ title: 'Krikbuzz wicket alerts are on 🏏', body: "We'll ping you the moment a wicket falls.", url: '/', tag: 'krikbuzz-test' });
+      const r = await webpush.sendNotification(sub, payload, { TTL: 60 });
+      log.info?.(`[push] test alert accepted by ${new URL(endpoint).host} (HTTP ${r?.statusCode})`);
+      return { sent: true };
+    },
     async notifyWicket(ball) {
       const subs = await store.pushSubscriptions(ball.matchId);
       if (!subs.length) return 0;
@@ -44,7 +53,7 @@ export async function createPush({ store, config, log = console }) {
         subs.map((s) =>
           webpush
             .sendNotification(s, payload, { TTL: 60 })
-            .then(() => { sent += 1; })
+            .then((r) => { sent += 1; log.info?.(`[push] wicket alert accepted by ${new URL(s.endpoint).host} (HTTP ${r?.statusCode})`); })
             .catch((err) => {
               if (err.statusCode === 404 || err.statusCode === 410) return store.deletePushSubscription(s.endpoint);
               log.warn?.(`[push] send failed ${err.statusCode || err.message}`);
@@ -52,6 +61,7 @@ export async function createPush({ store, config, log = console }) {
             }),
         ),
       );
+      log.info?.(`[push] wicket alert for seq ${ball.seq}: sent to ${sent}/${subs.length} subscribers`);
       return sent;
     },
   };

@@ -315,3 +315,9 @@ test('a generated admin password is created once and never overwritten by anothe
   await b.close();
   await db.close();
 });
+
+test('test alert endpoint only targets stored subscriptions', async () => {
+  const r = await api('POST', '/api/push/test', { endpoint: 'https://fcm.googleapis.com/fcm/send/never-subscribed' });
+  assert.equal(r.status, 404);
+  assert.equal(r.body.error, 'subscription_not_found');
+});

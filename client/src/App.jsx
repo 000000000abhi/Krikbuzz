@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'r
 import { api, loadAuth, saveAuth } from './api.js';
 import { reducer, initialState, derive } from './matchState.js';
 import { useMatchSocket } from './useMatchSocket.js';
-import Header from './components/Header.jsx';
+import Header, { alertsEnabled } from './components/Header.jsx';
 import Scoreboard from './components/Scoreboard.jsx';
 import Feed from './components/Feed.jsx';
 import Predict from './components/Predict.jsx';
@@ -32,6 +32,21 @@ function useMediaQuery(query) {
     return () => mq.removeEventListener('change', on);
   }, [query]);
   return matches;
+}
+
+/**
+ * Wicket alert while the app is open: an on-page toast, plus a system notification when the
+ * tab is in the background and alerts are on. It needs no push service, and it uses the same
+ * tag as the server's Web Push message, so a fan never gets both.
+ */
+function wicketAlert(ball, toast) {
+  const title = `WICKET! ${ball.dismissed} is out`;
+  const body = `${ball.battingTeam} ${ball.score.runs}/${ball.score.wickets} (${ball.score.overs}) — ${ball.bowler} strikes`;
+  toast({ title, body, tone: 'accent' });
+  if (document.visibilityState !== 'hidden' || !alertsEnabled() || !('Notification' in window) || Notification.permission !== 'granted') return;
+  navigator.serviceWorker?.ready
+    .then((reg) => reg.showNotification(title, { body, tag: `wicket-${ball.matchId}-${ball.seq}`, icon: '/icon-192.png', badge: '/badge-96.png', data: { url: `/?match=${ball.matchId}` } }))
+    .catch(() => {});
 }
 
 export default function App() {
@@ -107,7 +122,11 @@ export default function App() {
         break;
       case 'ball':
         dispatch({ type: 'ball', ball: msg });
-        if (msg.isWicket) setAnnouncement(`Wicket! ${msg.dismissed} out. ${msg.battingTeam} ${msg.score.runs} for ${msg.score.wickets}.`);
+        if (msg.isWicket) {
+          setAnnouncement(`Wicket! ${msg.dismissed} out. ${msg.battingTeam} ${msg.score.runs} for ${msg.score.wickets}.`);
+          // Only fresh wickets: balls replayed after a long disconnect don't set off a burst of alerts.
+          if (stateRef.current.status === 'ready' && msg.seq > stateRef.current.lastSeq && Date.now() - msg.ts < 60_000) wicketAlert(msg, toast);
+        }
         else if (msg.runsBat === 6 || msg.runsBat === 4) setAnnouncement(`${msg.runsBat === 6 ? 'Six' : 'Four'} by ${msg.batter}. ${msg.battingTeam} ${msg.score.runs} for ${msg.score.wickets}.`);
         if (msg.gameResult) toast({ title: 'Match result', body: msg.gameResult, tone: 'accent' });
         break;

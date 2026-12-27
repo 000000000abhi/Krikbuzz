@@ -14,42 +14,90 @@ function urlBase64ToUint8Array(base64) {
   return Uint8Array.from([...raw].map((c) => c.charCodeAt(0)));
 }
 
+const ALERTS_KEY = 'krikbuzz.alerts';
+export function alertsEnabled() {
+  try { return localStorage.getItem(ALERTS_KEY) === '1'; } catch { return false; }
+}
+function setAlertsEnabled(v) {
+  try { if (v) localStorage.setItem(ALERTS_KEY, '1'); else localStorage.removeItem(ALERTS_KEY); } catch { /* storage unavailable */ }
+}
+
+const withTimeout = (promise, ms, what) => Promise.race([
+  promise,
+  new Promise((_, reject) => setTimeout(() => reject(Object.assign(new Error(`${what} timed out`), { timeout: true })), ms)),
+]);
+
+/** Why background push may be unavailable here, in words a fan can act on. */
+function pushBlocker() {
+  const ua = navigator.userAgent;
+  const ios = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const standalone = window.matchMedia?.('(display-mode: standalone)').matches || navigator.standalone;
+  if (ios && !standalone) return 'On iPhone/iPad, tap Share → "Add to Home Screen", open Krikbuzz from there, then turn alerts on.';
+  if (navigator.brave) return 'Brave blocks push by default: enable "Use Google services for push messaging" in brave://settings/privacy.';
+  return 'Your browser could not reach its push service (some office networks and privacy settings block it).';
+}
+
 function WicketAlerts({ matchId, toast }) {
-  const supported = typeof window !== 'undefined' && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
-  const [on, setOn] = useState(false);
+  const canNotify = typeof window !== 'undefined' && 'Notification' in window && 'serviceWorker' in navigator;
+  const canPush = canNotify && 'PushManager' in window;
+  const [on, setOn] = useState(alertsEnabled);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (!supported) return;
-    navigator.serviceWorker.getRegistration().then((reg) => reg?.pushManager.getSubscription()).then((sub) => setOn(Boolean(sub))).catch(() => {});
-  }, [supported]);
+    if (!canNotify) return;
+    if (Notification.permission !== 'granted' && on) { setOn(false); setAlertsEnabled(false); }
+  }, [canNotify]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  if (!supported) return null;
+  if (!canNotify) return null;
+
+  const turnOff = async () => {
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager?.getSubscription();
+    if (sub) {
+      await api('/api/push', { method: 'DELETE', body: { endpoint: sub.endpoint } }).catch(() => {});
+      await sub.unsubscribe().catch(() => {});
+    }
+    setAlertsEnabled(false);
+    setOn(false);
+    toast({ title: 'Wicket alerts off' });
+  };
+
+  const turnOn = async () => {
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') {
+      toast({ title: 'Notifications are blocked', body: 'Allow notifications for this site in your browser (and check Windows/Android notification settings), then try again.', ttl: 9000 });
+      return;
+    }
+    // Alerts while Krikbuzz is open (even in a background tab) need no push service at all.
+    setAlertsEnabled(true);
+    setOn(true);
+    if (!canPush) {
+      toast({ title: 'Wicket alerts on (while Krikbuzz is open)', body: 'This browser has no background push, so keep the tab open.', ttl: 9000 });
+      return;
+    }
+    try {
+      const reg = await withTimeout(navigator.serviceWorker.ready, 10_000, 'service worker');
+      const { publicKey } = await api('/api/push/key');
+      const existing = await reg.pushManager.getSubscription();
+      const sub = existing || await withTimeout(
+        reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlBase64ToUint8Array(publicKey) }),
+        15_000,
+        'push subscription',
+      );
+      await api(`/api/matches/${matchId}/push`, { method: 'POST', body: { subscription: sub.toJSON() } });
+      await api('/api/push/test', { method: 'POST', body: { endpoint: sub.endpoint } }).catch(() => {});
+      toast({ title: 'Wicket alerts on', body: 'A test alert is on its way. If it never appears, check your system notification settings (e.g. Windows Focus Assist).', ttl: 9000 });
+    } catch (err) {
+      toast({ title: 'Wicket alerts on while Krikbuzz is open', body: `Background alerts aren't available: ${pushBlocker()}`, ttl: 12000 });
+      console.warn('[alerts] push subscription failed:', err.message);
+    }
+  };
 
   const toggle = async () => {
     setBusy(true);
     try {
-      const reg = await navigator.serviceWorker.ready;
-      if (on) {
-        const sub = await reg.pushManager.getSubscription();
-        if (sub) {
-          await api('/api/push', { method: 'DELETE', body: { endpoint: sub.endpoint } }).catch(() => {});
-          await sub.unsubscribe();
-        }
-        setOn(false);
-        toast({ title: 'Wicket alerts off' });
-        return;
-      }
-      const perm = await Notification.requestPermission();
-      if (perm !== 'granted') {
-        toast({ title: 'Notifications blocked', body: 'Allow notifications in your browser settings to get wicket alerts.' });
-        return;
-      }
-      const { publicKey } = await api('/api/push/key');
-      const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlBase64ToUint8Array(publicKey) });
-      await api(`/api/matches/${matchId}/push`, { method: 'POST', body: { subscription: sub.toJSON() } });
-      setOn(true);
-      toast({ title: 'Wicket alerts on', body: "We'll notify you the moment a wicket falls." });
+      if (on) await turnOff();
+      else await turnOn();
     } catch (err) {
       toast({ title: "Couldn't change wicket alerts", body: err.message });
     } finally {
@@ -58,8 +106,8 @@ function WicketAlerts({ matchId, toast }) {
   };
 
   return (
-    <button type="button" className={`btn ghost small ${on ? 'on' : ''}`} onClick={toggle} disabled={busy} aria-pressed={on} title="Push notification when a wicket falls">
-      <span aria-hidden="true">{on ? '🔔' : '🔕'}</span> <span className="hide-xs">Wicket alerts</span>
+    <button type="button" className={`btn ghost small ${on ? 'on' : ''}`} onClick={toggle} disabled={busy} aria-pressed={on} title="Notify me when a wicket falls">
+      <span aria-hidden="true">{busy ? '…' : on ? '🔔' : '🔕'}</span> <span className="hide-xs">Wicket alerts</span>
     </button>
   );
 }

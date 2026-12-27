@@ -248,6 +248,10 @@ export function createStore(db) {
     async deletePushSubscription(endpoint) {
       await db.query('DELETE FROM push_subscriptions WHERE endpoint = $1', [endpoint]);
     },
+    async pushSubscriptionByEndpoint(endpoint) {
+      const { rows } = await db.query('SELECT subscription FROM push_subscriptions WHERE endpoint = $1', [endpoint]);
+      return rows[0]?.subscription || null;
+    },
     async pushSubscriptions(matchId) {
       const { rows } = await db.query('SELECT subscription FROM push_subscriptions WHERE match_id = $1', [matchId]);
       return rows.map((r) => r.subscription);
