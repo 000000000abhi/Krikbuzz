@@ -58,7 +58,7 @@ JWT_SECRET=$(openssl rand -hex 24) docker compose up --build   # nginx :8080 →
 ## Tests
 
 ```bash
-npm test                 # all 68 tests: unit + contract + scale-out (also runs in GitHub Actions)
+npm test                 # all 78 tests: unit + contract + scale-out (also runs in GitHub Actions)
 npm run test:unit        # cricket rules, scoring, AI guardrails, moderation, rate limiter
 npm run test:contract    # boots the real server and exercises the HTTP + WebSocket contract
 npm run load -- http://localhost:8080 1000 5   # exits non-zero unless every client got every ball within 1 s
@@ -83,7 +83,7 @@ All bodies are JSON. Auth is `Authorization: Bearer <token>`.
 |---|---|---|
 | GET | `/api/health` | `{ "status": "ok" }`. `/api/health/details` (admin only) shows the instance, simulator and per-purpose LLM stats |
 | POST | `/api/auth/signup` | `{email,password,name}` → 201 `{token,user}`. Always creates a `fan`. |
-| POST | `/api/auth/login` | `{email,password}` → `{token,user}`. 10 failed attempts per account per 15 min → 429 |
+| POST | `/api/auth/login` | `{email,password}` → `{token,user}`. More than 10 attempts per account from one IP in 15 min → 429 (a success resets it; other networks are unaffected) |
 | GET | `/api/auth/me` | current user |
 | GET | `/api/matches` | `{ matches: [...] }` with live scoreboard per match |
 | GET | `/api/matches/:id/balls?since=<seq>` | `{ balls: [...], latestSeq, oldestSeq }`: every stored ball with `seq > since`, ascending |
@@ -95,17 +95,23 @@ All bodies are JSON. Auth is `Authorization: Bearer <token>`.
 | POST | `/api/matches/:id/chat` | `{text}` → 201. Clear abuse is always 422; otherwise 429 over 5 messages per 10 s (with `Retry-After`), then AI moderation (422) |
 | GET | `/api/matches/:id/chat` | last 50 messages |
 | POST | `/api/matches/:id/ask` | `{question}` → `{ answer, source: data, ai or refusal }`. Only LLM-bound questions are rate limited |
-| GET | `/api/matches/:id/summaries` | AI innings summaries (3 highlights each) |
+| GET | `/api/matches/:id/summaries` | Innings summaries: 3 highlights computed from the scorecard, plus a narrative line (AI-written when a key is set) |
 | POST | `/api/matches/:id/simulate` | **admin**. `{action}`: `step` (optional `outcome: {runs:4}`, `{wicket:true}` or `{extra:"wide"}`), `pause`, `resume`, `speed` (`intervalMs`), `newgame`, `start`, `stop`. The looping demo can't be stopped, and a pause auto-resumes after 5 min |
 | POST | `/api/matches` | **admin**. Create a match `{id,teamA,teamB,maxOvers}`, then `simulate {action:"start"}` |
 
 **Predicting:** fans predict the **next** over only: the first over with no delivery yet. In
 practice that's `{innings: ball.innings, over: ball.over + 1}` from the latest ball, or over 0 of
-the next innings during an innings' last over. `GET /predictions/open` returns it, and every
+the next innings during an innings' last over (sending `over: ball.over + 1` then is mapped to it).
+Every ball also carries it as `nextOpenOver`. `GET /predictions/open` returns it, and every
 prediction error includes it as `open`. `over` is 0-based, like `ball.over` (`ball.label` "3.2" is over 3,
 ball 2). `innings` is the global `ball.innings` counter of the looping demo (game 1 is innings 1 and 2,
 game 2 is 3 and 4, and so on). `1` or `2` is also accepted and means that innings of the current game.
-Numeric strings are accepted.
+Numeric strings are accepted. Predictions for overs that can never be bowled (the innings ended
+early, or an admin started a new game) are voided rather than left pending.
+
+Known limitation: when an innings ends early (all out or target reached), the next innings' over 0
+opens only at that moment, so fans get one ball interval (about 2 s) to predict it. A longer
+innings break would break the brief's "a ball at least every 3 seconds".
 
 ### WebSocket
 
@@ -138,13 +144,19 @@ The app is a single Docker service: API, WebSocket hub, simulator, and the built
    Set `DATABASE_URL`, `JWT_SECRET` (the blueprint generates one), `ADMIN_PASSWORD`,
    `LLM_PROVIDER` and `LLM_API_KEY`.
 3. Use a plan that doesn't sleep (Starter), because the demo simulator must keep running. The
-   simulator resumes from the last stored ball after any restart.
-4. **LLM quota.** Commentary makes one call per ball (up to 30 a minute), and only while at least
-   one fan is connected. On a free tier, give it a separate key or provider
-   (`LLM_COMMENTARY_PROVIDER`, `LLM_COMMENTARY_API_KEY`) or lower `LLM_COMMENTARY_RPM`. Moderation,
-   Ask and summaries each have their own budget and circuit breaker, so a commentary 429 can't
-   switch them off. Check `/api/health/details` as admin.
-5. Check the live link: `npm run load -- https://<your-url> 50 10`, and add your URL at the top of
+   simulator resumes from the last stored ball after any restart. Add a free uptime monitor on
+   `/api/health` so you hear about outages before the graders do.
+4. **LLM quota.** Commentary makes up to one call per ball while at least one fan is connected
+   (a WebSocket, or a REST read of the feed in the last minute). On a shared key it defaults to 20
+   calls a minute, leaving headroom for moderation and Ask on a typical 30-requests-a-minute free
+   tier; the remaining balls keep their data-only template line. With its own key
+   (`LLM_COMMENTARY_PROVIDER`, `LLM_COMMENTARY_API_KEY`) it covers every ball (30 a minute).
+   Each purpose has its own circuit breaker, so commentary failures never switch moderation or
+   Ask off, but they share one provider quota unless you give commentary its own key. Check
+   `/api/health/details` as admin.
+5. `TRUST_PROXY` (default `1`) is the number of proxies in front of the app. It stops clients
+   choosing their own IP for the per-IP limits with a forged `X-Forwarded-For`.
+6. Check the live link: `npm run load -- https://<your-url> 50 10`, and add your URL at the top of
    this README.
 
 Any Docker host works the same way (Railway, Fly.io, a VM). WebSockets need no extra setup.

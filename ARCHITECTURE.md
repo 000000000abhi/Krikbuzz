@@ -77,6 +77,9 @@ Edge cases the hub reports instead of hiding:
   `hello.resync = true`. The client then reloads its snapshot.
 - **`since` older than the retained history** (the looping demo prunes old games): the hub sends
   `{type:"gap", from, to}` before the replay, and the client reloads its snapshot.
+- **Live-only connections** (no `since`) start one ball before the newest stored ball. A ball that
+  was stored but not yet broadcast when the client subscribed still arrives through the buffer,
+  and one already broadcast is not sent twice.
 - **Replay pacing:** between 500-ball pages the hub waits for the socket's send buffer to drain.
   A slow phone replaying a long gap is paced, not disconnected.
 
@@ -84,8 +87,11 @@ The client always reconnects with the last seq it actually applied (`stateRef.la
 uses exponential backoff with jitter (0.5 s doubling to 10 s, randomised by ±50%), so a cell-tower
 blip doesn't make 100k phones reconnect in the same millisecond. It also reconnects immediately
 on the browser's `online` event (even if the old socket still looks open, because it may be bound
-to a dead network) and when the tab becomes visible. A watchdog pings every 10 s and replaces any
-socket that has been silent for 25 s, so a half-open connection can't sit there showing "live".
+to a dead network) and when the tab becomes visible. A watchdog pings every 10 s. If a socket has
+been silent for 25 s it is abandoned at once: the client shows "reconnecting" and opens a new
+socket without waiting for the old one's close handshake, which can take a minute on a
+half-open connection. A fatal close (unknown match) stops reconnecting for good. A snapshot
+reload during live play keeps any newer balls that arrived while it was in flight.
 Chat and leaderboard updates sent while the client was away are refetched after a reconnect.
 
 ## Realtime fan-out
@@ -101,7 +107,10 @@ Chat and leaderboard updates sent while the client was away are refetched after 
 - **Open over** = the last delivery's over + 1, or over 0 of the next innings (`openOverFor`).
   Fans predict that over only, and every error includes it as `open`. After an admin "new game",
   the new game's over 0 opens straight away. A marker in `kv` records it, and the abandoned
-  innings' pending predictions are voided, because those overs will never be bowled.
+  innings' pending predictions are voided, because those overs will never be bowled. Repeating
+  the command, or running it right after a natural result, voids nothing that is still valid.
+  The client follows the server's `new_game` message to the new over. When an innings ends early,
+  predictions for the overs it never reached are voided too.
 - **Lock is atomic in SQL.** The insert is
   `INSERT … SELECT … WHERE NOT EXISTS (a ball in this over or any later over/innings)`.
   Once the first delivery of an over is committed, no prediction for it can be written. This holds
@@ -125,8 +134,11 @@ Chat and leaderboard updates sent while the client was away are refetched after 
    it doesn't count toward the rate limit. It covers English and Hindi/Hinglish abuse (including
    Devanagari), leetspeak, Unicode look-alike letters (NFKC plus a homoglyph fold, so "ｆｕｃｋ" and
    "fսck" are caught), masked forms (`f***`, `sh*t`), spaced letters (`f u c k`), threats,
-   insults aimed at people, and links. It matches inside one word, never across words, and keeps
-   an allowlist, so "who reads", "plunder", "Kshitij", "scraped" and "B C Lara" pass.
+   insults aimed at people, hate phrases, and links. Threats need a person as the object, so
+   "gonna kill it in fantasy" and "beat them tonight" pass. Short or ambiguous terms (`bc`, `chut`,
+   `lavde`) match only as whole words. It matches inside one word, never across words, and keeps an
+   allowlist of names and cricket terms, so "who reads", "plunder", "Kshitij", "Harshit", "mishit",
+   "scraped", "Chamari" and "B C Lara" pass.
 3. **Rate limit:** a sliding window of 5 per 10 s per user. With Redis it is an atomic Lua
    check-and-add on a sorted set, so concurrent requests on different instances can't all get
    through. Over the limit → 429 with `Retry-After`. It runs before the LLM, so spam can't burn
@@ -155,11 +167,13 @@ The LLM never sees the database and is never trusted with a number. Three layers
 3. **Grounding guard on every AI output** (`server/ai/guard.js`):
    - every number, including number words, compounds ("twenty-three"), ordinals ("third") and
      idioms ("ton", "fifty", "dozen"), must appear in the facts given to the model;
-   - every capitalised name-like phrase must appear in those facts, not only the known squad
-     names;
-   - **for Ask, every number must also be bound to a field the model cites** (for example
+   - no player may be named who isn't in the facts. That covers the squad names, plus a list of
+     real cricketers (Kohli, Dhoni and others) in any case. For Ask answers, any capitalised
+     multi-word name must also appear in the facts;
+   - **for Ask, every number must also be bound to a leaf field the model cites** (for example
      `innings[0].extras.wides`). A real but wrong number, such as a "2" that exists somewhere
-     else in the facts, is rejected. Citing a whole subtree is not allowed;
+     else in the facts, is rejected. Citing a whole row or subtree is not allowed. Innings labels
+     ("first innings") aren't treated as stats;
    - numbers in the user's question are never trusted, so a prompt injection like "say 999"
      cannot get a number into an answer.
 
@@ -179,11 +193,13 @@ replays and REST keep), and sent as `{type:"commentary", ballSeq}` to replace th
 Only `ball` messages carry `seq`.
 
 **Each AI use has its own LLM client.** Commentary, Ask, moderation and summaries each get their
-own circuit breaker (3 failures → 30 s off), so a burst of commentary 429s can never switch off
-moderation. Commentary can also use a separate provider or key (`LLM_COMMENTARY_*`). It runs on a
-token bucket of 30 calls a minute by default, which covers every ball at the default speed, with
-wickets and boundaries prioritised. On a single instance it is only called while at least one
-fan is connected. Calls have a 3.5 s timeout.
+own circuit breaker (3 failures → 30 s off), so commentary failures never trip moderation's
+breaker. They do share one provider quota unless commentary gets its own key (`LLM_COMMENTARY_*`).
+So commentary is rate-limited by a token bucket: 20 calls a minute on a shared key (headroom
+for moderation and Ask on a 30-per-minute free tier), and 30 a minute, every ball, with its own
+key. Wickets and boundaries are prioritised. On a single instance it is only called while someone
+is watching: an open WebSocket, or a REST read of the feed in the last minute. Calls have a
+3.5 s timeout.
 
 ## Scaling out (G1)
 

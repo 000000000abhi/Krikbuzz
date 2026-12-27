@@ -146,3 +146,64 @@ test('template commentary states only facts carried by the ball', () => {
   assert.doesNotMatch(line, /leg side|deep|stands|defended|pushed/);
   assert.match(line, /wide, 1 extra\. Mumbai Monsoons 1\/0\./);
 });
+
+// ---------------- second review round: regressions ----------------
+test('ask: natural phrasings are answered, not mistaken for players or overs', () => {
+  const cases = [
+    ['how many runs have been scored', /Mumbai Monsoons 20\/1/],
+    ['how many sixes have been hit', /1 six/],
+    ['how many runs has the top scorer made', /^(?!.*player called)/],
+    ['who hit a six over long on?', /^(?!Over 6)/],
+    ['Was that four over the keeper?', /^(?!Over 4)/],
+    ['with one over remaining what is the required run rate', /^(?!Over 1)/],
+    ['How many wickets has Murali Venkat taken?', /Murali Venkat has not batted or bowled in this game yet/],
+    ['Hey Siri what is the score', /Mumbai Monsoons 20\/1/],
+    ['Quick Question: who is the top scorer?', /^Top scorer so far/],
+    ['how many runs were scored in over 2', /Over 2 of Mumbai Monsoons' innings, bowled by .*, went for 2 runs/],
+    ['total score after over 1', /After 1 over, Mumbai Monsoons were 17\/1/],
+    ['How many sixes did Mumbai hit?', /Mumbai Monsoons have hit 1 six/],
+    ['How many sixes did Chennai hit?', /Chennai Cyclones haven't batted yet/],
+    ['Who bowled over 2?', /was bowled by/],
+    ['which team is batting?', /Mumbai Monsoons are batting/],
+    ['who took the last wicket', /last wicket was Rohan Kulkarni/],
+    ['has anyone scored a half century', /Nobody has reached 50/],
+    ['how many overs have been bowled', /2\.1 overs/],
+    ['which over was the most expensive?', /most expensive over .* was over 1/],
+    ['how many runs in the last 2 overs', /scored 3 runs for 0 wickets in the last 2 overs/],
+  ];
+  for (const [q, re] of cases) assert.match(String(ruleAnswer(q, facts)), re, q);
+});
+
+test('guard: citations must be leaf fields; innings labels are not stats; real names are caught', () => {
+  const pub = buildFacts(match, balls, { maxOvers: 5 });
+  assert.equal(checkCitations('Rohan Kulkarni scored 2.', pub, ['innings[0].batting[1]']).ok, false, 'a whole player row is not a citation');
+  assert.equal(checkCitations('In the first innings Arjun Mehta has 11.', pub, ['innings[0].batting[0].runs']).ok, true);
+  assert.equal(checkGrounded('Kohli scored 11 for Mumbai Monsoons.', pub).ok, false);
+  assert.equal(checkGrounded('virat kohli made 11.', pub).ok, false);
+  assert.equal(checkGrounded('Cracking Shot! Arjun Mehta finds the rope for 4.', { batter: 'Arjun Mehta', runsOffBat: 4 }).ok, true, 'commentary exclamations are fine');
+});
+
+test('moderation round 2: real abuse blocked, everyday cricket chat allowed', () => {
+  const block = ['mc bc', 'bc kya khel raha hai', 'you mf', 'chutiye', 'kamine', 'mdrchod', 'bsdke', 'loda', 'i know where you live', 'I am going to find you and hurt you', 'pakis are dogs', 'muslims are terrorists', 'go back to pakistan', 'curry muncher', 'you suck', 'dumbass', 'shut up you clown', 'twat', 'wanker', 'fcuk'];
+  const allow = ['Harshit Rana', 'he mishit it', 'Hashitha Boyagoda', 'Kshitiz', 'Shital', 'Fukrey', 'gonna beat them tonight', 'I will kill it in fantasy', 'I am going to shoot a video of this', 'kill all doubts, he is GOAT', 'behen ke liye ticket', 'teri behen ki shaadi kab hai', 'chudail', 'Chamari Athapaththu', 'Lavdeep', 'Lode bhai', 'go to hell Australia', 'MC Hammer', 'MC stadium'];
+  for (const t of block) assert.ok(localModeration(t), `should block: ${t}`);
+  for (const t of allow) assert.equal(localModeration(t), null, `should allow: ${t}`);
+});
+
+test('commentary budget: 20/min on a shared key, 30/min with its own key; weak admin passwords replaced', () => {
+  const save = { ...process.env };
+  try {
+    process.env.LLM_PROVIDER = 'groq';
+    process.env.LLM_API_KEY = 'shared';
+    delete process.env.LLM_COMMENTARY_API_KEY;
+    delete process.env.LLM_COMMENTARY_RPM;
+    assert.equal(loadConfig({}, { log: silent }).llm.maxCommentaryPerMinute, 20);
+    process.env.LLM_COMMENTARY_API_KEY = 'separate';
+    assert.equal(loadConfig({}, { log: silent }).llm.maxCommentaryPerMinute, 30);
+    process.env.JWT_SECRET = 'a-real-private-secret-value-123';
+    process.env.ADMIN_PASSWORD = '123456';
+    assert.equal(loadConfig({}, { production: true, log: silent }).adminPasswordGenerated, true);
+  } finally {
+    process.env = save;
+  }
+});

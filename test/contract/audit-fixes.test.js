@@ -212,3 +212,106 @@ test('push subscribe rejects non-push-service endpoints', async () => {
   assert.equal((await api('POST', '/api/matches/demo/push', { subscription: { endpoint: 'https://127.0.0.1:9/x', keys } })).status, 400);
   assert.equal((await api('POST', '/api/matches/demo/push', { subscription: { endpoint: 'https://fcm.googleapis.com/fcm/send/abc', keys } })).status, 201);
 });
+
+// ---------------- second review round ----------------
+async function apiAs(ip, method, path, body, token) {
+  const res = await fetch(base + path, {
+    method,
+    headers: { 'content-type': 'application/json', 'x-forwarded-for': ip, ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return { status: res.status, body: await res.json().catch(() => null) };
+}
+
+test('failed logins lock only the attacker\'s IP, not the real owner', async () => {
+  const f = await fan();
+  for (let i = 0; i < 10; i += 1) await apiAs('203.0.113.9', 'POST', '/api/auth/login', { email: f.user.email, password: 'nope' });
+  assert.equal((await apiAs('203.0.113.9', 'POST', '/api/auth/login', { email: f.user.email, password: 'secret123' })).status, 429);
+  assert.equal((await apiAs('198.51.100.7', 'POST', '/api/auth/login', { email: f.user.email, password: 'secret123' })).status, 200, 'owner on another network still gets in');
+  const burst = await Promise.all(Array.from({ length: 30 }, () => apiAs('192.0.2.50', 'POST', '/api/auth/login', { email: f.user.email, password: 'nope' })));
+  assert.ok(burst.filter((r) => r.status === 401).length <= 10, 'parallel guesses are capped too');
+});
+
+test('newgame twice, or right after a result, keeps valid predictions for the new game', async () => {
+  await sim({ action: 'pause' });
+  try {
+    const f = await fan();
+    const ng = (await sim({ action: 'newgame' })).body;
+    assert.equal((await api('POST', '/api/matches/demo/predictions', { innings: ng.innings, over: 0, bucket: '6-10' }, f.token)).status, 201);
+    const again = (await sim({ action: 'newgame' })).body;
+    assert.equal(again.innings, ng.innings, 'second click is idempotent');
+    const mine = (await api('GET', '/api/matches/demo/predictions/me', undefined, f.token)).body.predictions;
+    assert.ok(mine.some((p) => p.innings === ng.innings && p.over === 0), 'prediction for the new game survives');
+  } finally {
+    await sim({ action: 'resume' });
+  }
+});
+
+test('innings ending mid-over voids the over that will never be bowled', async () => {
+  await sim({ action: 'pause' });
+  try {
+    await sim({ action: 'newgame' });
+    let b;
+    for (let i = 0; i < 9; i += 1) b = (await sim({ action: 'step', outcome: { wicket: 'bowled' } })).body.ball; // 9 down at 1.3
+    assert.equal(b.score.wickets, 9);
+    const open = (await api('GET', '/api/matches/demo/predictions/open')).body;
+    assert.deepEqual({ innings: open.innings, over: open.over }, { innings: b.innings, over: b.over + 1 });
+    const f = await fan();
+    assert.equal((await api('POST', '/api/matches/demo/predictions', { innings: open.innings, over: open.over, bucket: '0-5' }, f.token)).status, 201);
+    b = (await sim({ action: 'step', outcome: { wicket: 'bowled' } })).body.ball; // all out mid-over
+    assert.equal(b.inningsComplete, true);
+    assert.ok(b.over < open.over, 'the predicted over is never bowled');
+    await sleep(200);
+    const mine = (await api('GET', '/api/matches/demo/predictions/me', undefined, f.token)).body.predictions;
+    assert.ok(!mine.some((p) => p.innings === open.innings && p.over === open.over), 'no prediction left pending forever');
+  } finally {
+    await sim({ action: 'resume' });
+  }
+});
+
+test('last over: ball.over + 1 maps to the next innings, and every ball says what is open next', async () => {
+  await sim({ action: 'pause' });
+  try {
+    await sim({ action: 'newgame' });
+    let b;
+    for (let i = 0; i < 30; i += 1) {
+      b = (await sim({ action: 'step', outcome: { runs: 0 } })).body.ball;
+      if (b.over === 4) break; // first ball of the last over (5-over game)
+    }
+    const open = (await api('GET', '/api/matches/demo/predictions/open')).body;
+    assert.deepEqual(b.nextOpenOver, { innings: open.innings, over: open.over });
+    const f = await fan();
+    const r = await api('POST', '/api/matches/demo/predictions', { innings: b.innings, over: b.over + 1, bucket: '0-5' }, f.token);
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    assert.deepEqual({ innings: r.body.prediction.innings, over: r.body.prediction.over }, { innings: b.innings + 1, over: 0 });
+  } finally {
+    await sim({ action: 'resume' });
+  }
+});
+
+test('resume waits a full interval before the next ball', async () => {
+  await sim({ action: 'pause' });
+  await sleep(600);
+  const c = connect('matchId=demo');
+  await c.opened;
+  await c.until((m) => m.some((x) => x.type === 'replay_done'));
+  const t0 = Date.now();
+  await sim({ action: 'resume' });
+  await c.until((m) => m.some((x) => x.type === 'ball'));
+  assert.ok(Date.now() - t0 >= 200, `first ball after ${Date.now() - t0} ms`);
+  c.ws.close();
+});
+
+test('a generated admin password is created once and never overwritten by another instance', async () => {
+  const { createDb } = await import('../../server/db.js');
+  const db = await createDb({ pgliteDir: 'memory' });
+  const opts = (pw) => ({ port: 0, pgliteDir: 'memory', runSimulator: false, adminEmail: 'gen@x.dev', adminPassword: pw, adminPasswordGenerated: true });
+  const a = await startServer(opts('first-generated-pass'), { db, log: quiet });
+  const b = await startServer(opts('second-generated-pass'), { db, log: quiet });
+  const login = (pw) => fetch(`${b.url}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'gen@x.dev', password: pw }) }).then((r) => r.status);
+  assert.equal(await login('first-generated-pass'), 200);
+  assert.equal(await login('second-generated-pass'), 401);
+  await a.close();
+  await b.close();
+  await db.close();
+});

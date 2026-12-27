@@ -37,7 +37,7 @@ services:
       LLM_MODEL: ${LLM_MODEL:-}
       LLM_COMMENTARY_PROVIDER: ${LLM_COMMENTARY_PROVIDER:-}
       LLM_COMMENTARY_API_KEY: ${LLM_COMMENTARY_API_KEY:-}
-      LLM_COMMENTARY_RPM: ${LLM_COMMENTARY_RPM:-30}
+      LLM_COMMENTARY_RPM: ${LLM_COMMENTARY_RPM:-}
     restart: unless-stopped
     depends_on:
       postgres: { condition: service_healthy }

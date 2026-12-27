@@ -27,7 +27,7 @@ services:
         sync: false
       - key: LLM_COMMENTARY_API_KEY
         sync: false
-      - key: LLM_COMMENTARY_RPM
-        value: "30"
+      # LLM_COMMENTARY_RPM defaults to 20/min on a shared key (headroom for moderation and Ask)
+      # and 30/min (every ball) when commentary has its own key.
       - key: REDIS_URL
         sync: false
