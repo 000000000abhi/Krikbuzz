@@ -4,11 +4,12 @@ import express from 'express';
 import { HttpError } from './auth.js';
 import { buildScoreboard, buildScorecard, normalizeBucket, openOverFor } from './cricket.js';
 import { buildFacts } from './ai/ask.js';
+import { newGameKey } from './simulator.js';
 
 const ah = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
 export function createApp(deps) {
-  const { config, store, bus, auth, simulate, asker, moderator, chatLimiter, askLimiter, push, health } = deps;
+  const { config, store, bus, auth, simulate, asker, moderator, chatLimiter, askLimiter, authLimiters, push, health } = deps;
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', true);
@@ -49,6 +50,21 @@ export function createApp(deps) {
     return board;
   }
 
+  /** The over open for predictions; an admin "new game" opens the new game's over 0 at once. */
+  async function openOver(match) {
+    const last = await store.lastBall(match.id);
+    const marker = last ? await store.kvGet(newGameKey(match.id)) : null;
+    if (marker && marker.afterSeq === last.seq) return { innings: marker.innings, over: 0 };
+    return openOverFor(last, match.maxOvers);
+  }
+
+  const toInt = (v) => (typeof v === 'string' && /^\d+$/.test(v.trim()) ? Number(v) : v);
+  const tooMany = (res, rl, msg) => {
+    const secs = Math.max(1, Math.ceil(rl.retryAfterMs / 1000));
+    res.setHeader('Retry-After', String(secs));
+    return new HttpError(429, 'rate_limited', msg, { retryAfter: secs });
+  };
+
   const loadMatch = ah(async (req, _res, next) => {
     const match = await store.getMatch(req.params.id);
     if (!match) throw new HttpError(404, 'match_not_found', `No match with id "${req.params.id}"`);
@@ -63,10 +79,25 @@ export function createApp(deps) {
 
   // ---------------- health & auth ----------------
   app.get('/api/health', (_req, res) => res.json({ status: 'ok' }));
-  app.get('/api/health/details', ah(async (_req, res) => res.json({ status: 'ok', ...(await health()) })));
+  app.get('/api/health/details', auth.requireAuth, auth.requireRole('admin'), ah(async (_req, res) => res.json({ status: 'ok', ...(await health()) })));
 
-  app.post('/api/auth/signup', ah(async (req, res) => res.status(201).json(await auth.signup(req.body))));
-  app.post('/api/auth/login', ah(async (req, res) => res.json(await auth.login(req.body))));
+  app.post('/api/auth/signup', ah(async (req, res) => {
+    const rl = await authLimiters.signup.hit(`signup:${req.ip}`);
+    if (!rl.allowed) throw tooMany(res, rl, 'Too many sign-ups from this network, try again shortly');
+    res.status(201).json(await auth.signup(req.body));
+  }));
+  app.post('/api/auth/login', ah(async (req, res) => {
+    // Brute-force guard: only failed attempts count, per email.
+    const key = `login:${String(req.body?.email || '').trim().toLowerCase()}`;
+    const state = await authLimiters.loginFail.peek(key);
+    if (!state.allowed) throw tooMany(res, state, 'Too many failed logins for this account, try again later');
+    try {
+      res.json(await auth.login(req.body));
+    } catch (err) {
+      if (err.status === 401) await authLimiters.loginFail.hit(key);
+      throw err;
+    }
+  }));
   app.get('/api/auth/me', auth.requireAuth, (req, res) => res.json({ user: req.user }));
 
   // ---------------- matches & balls ----------------
@@ -97,12 +128,13 @@ export function createApp(deps) {
   // scorecard reducer locally), plus summaries, leaderboard and recent chat.
   app.get('/api/matches/:id/live', loadMatch, ah(async (req, res) => {
     const { balls } = await currentGameBalls(req.match.id);
-    const [summaries, leaderboard, chat] = await Promise.all([
+    const [summaries, leaderboard, chat, bounds] = await Promise.all([
       store.summaries(req.match.id, 4),
       store.leaderboard(req.match.id, 20),
       store.recentChat(req.match.id, 50),
+      store.seqBounds(req.match.id),
     ]);
-    res.json({ match: req.match, scoreboard: buildScoreboard(req.match, balls, req.match.maxOvers), balls, summaries, leaderboard, chat, serverTime: Date.now() });
+    res.json({ match: req.match, scoreboard: buildScoreboard(req.match, balls, req.match.maxOvers), balls, latestSeq: bounds.latestSeq, summaries, leaderboard, chat, serverTime: Date.now() });
   }));
 
   app.get('/api/matches/:id/scoreboard', loadMatch, ah(async (req, res) => res.json(await scoreboardFor(req.match))));
@@ -116,14 +148,21 @@ export function createApp(deps) {
     const since = req.query.since === undefined || req.query.since === '' ? 0 : Number(req.query.since);
     if (!Number.isInteger(since) || since < 0) throw new HttpError(400, 'invalid_since', 'since must be a non-negative integer');
     const limit = req.query.limit === undefined ? 100000 : Math.min(100000, Math.max(1, Number(req.query.limit) || 1));
-    const balls = await store.ballsSince(req.match.id, since, limit);
-    res.json({ matchId: req.match.id, since, count: balls.length, lastSeq: balls.length ? balls[balls.length - 1].seq : since, balls });
+    const [balls, bounds] = await Promise.all([store.ballsSince(req.match.id, since, limit), store.seqBounds(req.match.id)]);
+    res.json({
+      matchId: req.match.id,
+      since,
+      count: balls.length,
+      lastSeq: balls.length ? balls[balls.length - 1].seq : Math.min(since, bounds.latestSeq),
+      latestSeq: bounds.latestSeq,
+      oldestSeq: bounds.oldestSeq, // older balls of the looping demo are pruned
+      balls,
+    });
   }));
 
   // ---------------- predictions ----------------
   app.get('/api/matches/:id/predictions/open', loadMatch, optionalUser, ah(async (req, res) => {
-    const last = await store.lastBall(req.match.id);
-    const open = openOverFor(last, req.match.maxOvers);
+    const open = await openOver(req.match);
     const counts = await store.predictionCounts(req.match.id, open.innings, open.over);
     const mine = req.user ? await store.findPrediction(req.match.id, req.user.id, open.innings, open.over) : null;
     res.json({ ...open, displayOver: open.over + 1, counts, mine });
@@ -134,25 +173,30 @@ export function createApp(deps) {
   }));
 
   app.post('/api/matches/:id/predictions', loadMatch, auth.requireAuth, ah(async (req, res) => {
-    const { innings, over } = req.body || {};
+    let innings = toInt(req.body?.innings);
+    const over = toInt(req.body?.over);
     const bucket = normalizeBucket(req.body?.bucket);
-    if (!Number.isInteger(innings) || innings < 1) throw new HttpError(400, 'invalid_innings', 'innings must be a positive integer');
+    const open = await openOver(req.match);
+    if (!Number.isInteger(innings) || innings < 1) throw new HttpError(400, 'invalid_innings', 'innings must be a positive integer (ball.innings)', { open });
     if (!Number.isInteger(over) || over < 0 || over >= req.match.maxOvers) {
-      throw new HttpError(400, 'invalid_over', `over must be an integer from 0 to ${req.match.maxOvers - 1} (0-based, same as ball.over)`);
+      throw new HttpError(400, 'invalid_over', `over must be an integer from 0 to ${req.match.maxOvers - 1} (0-based, same as ball.over). The over open now is in "open".`, { open });
     }
-    if (!bucket) throw new HttpError(400, 'invalid_bucket', 'bucket must be one of "0-5", "6-10", "11+"');
+    if (!bucket) throw new HttpError(400, 'invalid_bucket', 'bucket must be one of "0-5", "6-10", "11+"', { open });
+    // innings is the global ball.innings; 1 or 2 is also accepted as "innings of the current game".
+    const game = Math.ceil(open.innings / 2);
+    if (innings <= 2 && game > 1) innings += 2 * (game - 1);
 
-    const last = await store.lastBall(req.match.id);
-    const open = openOverFor(last, req.match.maxOvers);
     const before = innings < open.innings || (innings === open.innings && over < open.over);
     if (before) throw new HttpError(409, 'over_locked', 'Predictions for this over are locked: it has already started', { open });
-    if (innings > open.innings) throw new HttpError(400, 'innings_not_open', 'Predictions are only open for the current innings', { open });
+    if (innings !== open.innings || over !== open.over) {
+      throw new HttpError(409, 'over_not_open', 'You can only predict the next over; see "open"', { open });
+    }
 
     const prediction = await store.insertPrediction({ matchId: req.match.id, userId: req.user.id, innings, over, bucket });
     if (!prediction) {
       const existing = await store.findPrediction(req.match.id, req.user.id, innings, over);
-      if (existing) throw new HttpError(409, 'already_predicted', 'You have already predicted this over', { prediction: existing });
-      throw new HttpError(409, 'over_locked', 'Predictions for this over are locked: it has already started');
+      if (existing) throw new HttpError(409, 'already_predicted', 'You have already predicted this over', { prediction: existing, open });
+      throw new HttpError(409, 'over_locked', 'Predictions for this over are locked: it has already started', { open: await openOver(req.match) });
     }
     res.status(201).json({ prediction });
   }));
@@ -170,17 +214,18 @@ export function createApp(deps) {
     const text = String(req.body?.text ?? '').replace(/\s+/g, ' ').trim();
     if (!text) throw new HttpError(400, 'empty_message', 'Message text is required');
     if (text.length > 280) throw new HttpError(400, 'message_too_long', 'Messages are limited to 280 characters');
+    // 1. Clear-cut abuse is a 422 whatever the rate limit says (and doesn't use up the quota).
+    const local = moderator.local(text);
+    if (local) throw new HttpError(422, 'message_blocked', `Message blocked by moderation: ${local}`, { reason: local, stage: 'filter' });
+    // 2. 5 messages per 10 s per fan. Checked before the LLM so spam can't burn AI quota.
     const rl = await chatLimiter.hit(`chat:${req.user.id}`);
-    if (!rl.allowed) {
-      const secs = Math.max(1, Math.ceil(rl.retryAfterMs / 1000));
-      res.setHeader('Retry-After', String(secs));
-      throw new HttpError(429, 'rate_limited', `Slow down: ${config.chatLimit} messages per ${config.chatWindowMs / 1000} seconds`, { retryAfter: secs });
-    }
-    const verdict = await moderator.check(text);
+    if (!rl.allowed) throw tooMany(res, rl, `Slow down: ${config.chatLimit} messages per ${config.chatWindowMs / 1000} seconds`);
+    // 3. AI moderation for everything the word filter can't judge.
+    const verdict = await moderator.ai(text);
     if (!verdict.allowed) throw new HttpError(422, 'message_blocked', `Message blocked by moderation: ${verdict.reason}`, { reason: verdict.reason, stage: verdict.stage });
     const message = await store.insertChat({ matchId: req.match.id, userId: req.user.id, userName: req.user.name, text });
     await bus.publish(req.match.id, { type: 'chat', message });
-    res.status(201).json({ message });
+    res.status(201).json({ message, moderation: verdict.stage });
   }));
 
   // ---------------- ask the match ----------------
@@ -188,11 +233,14 @@ export function createApp(deps) {
     const question = String(req.body?.question ?? '').trim();
     if (!question) throw new HttpError(400, 'empty_question', 'question is required');
     if (question.length > 300) throw new HttpError(400, 'question_too_long', 'Questions are limited to 300 characters');
-    const rl = await askLimiter.hit(`ask:${req.ip}`);
-    if (!rl.allowed) throw new HttpError(429, 'rate_limited', 'Too many questions, try again shortly');
     const { balls } = await currentGameBalls(req.match.id);
     const summaries = await store.summaries(req.match.id, 2);
     const facts = buildFacts(req.match, balls, { maxOvers: req.match.maxOvers, summaries });
+    // Data-rule answers are free; only questions that would reach the LLM are rate limited.
+    if (asker.needsLLM(question, facts)) {
+      const rl = await askLimiter.hit(`ask:${req.ip}`);
+      if (!rl.allowed) throw tooMany(res, rl, 'Too many open-ended questions, try again shortly');
+    }
     const result = await asker.answer(question, facts);
     res.json({ question, ...result, asOfSeq: balls.length ? balls[balls.length - 1].seq : 0 });
   }));
@@ -204,8 +252,7 @@ export function createApp(deps) {
   // ---------------- admin ----------------
   app.post('/api/matches/:id/simulate', auth.requireAuth, auth.requireRole('admin'), loadMatch, ah(async (req, res) => {
     const { action = 'step', outcome, intervalMs } = req.body || {};
-    const result = await simulate({ matchId: req.match.id, action, outcome, intervalMs });
-    res.status(result.routed ? 202 : 200).json(result);
+    res.json(await simulate({ matchId: req.match.id, action, outcome, intervalMs }));
   }));
 
   // ---------------- push (bonus) ----------------
@@ -215,6 +262,8 @@ export function createApp(deps) {
   });
   app.post('/api/matches/:id/push', loadMatch, ah(async (req, res) => {
     if (!push) throw new HttpError(503, 'push_unavailable', 'Push is not configured');
+    const rl = await authLimiters.signup.hit(`push:${req.ip}`);
+    if (!rl.allowed) throw tooMany(res, rl, 'Too many subscription attempts');
     await push.subscribe(req.match.id, req.body?.subscription);
     res.status(201).json({ ok: true });
   }));

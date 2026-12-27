@@ -1,7 +1,11 @@
 // All SQL lives here. Routes and services talk to the store, never to the db directly.
 import { BUCKETS, pointsFor } from './cricket.js';
 
-const rowToBall = (r) => ({ ...r.data, commentary: r.commentary ?? r.data.commentary ?? null });
+const rowToBall = (r) => ({
+  ...r.data,
+  commentary: r.commentary ?? r.data.commentary ?? null,
+  commentarySource: r.commentary_source ?? r.data.commentarySource ?? null,
+});
 
 export function createStore(db) {
   return {
@@ -70,18 +74,18 @@ export function createStore(db) {
     },
     async ballsSince(matchId, since, limit = 100000) {
       const { rows } = await db.query(
-        'SELECT data, commentary FROM balls WHERE match_id = $1 AND seq > $2 ORDER BY seq ASC LIMIT $3',
+        'SELECT data, commentary, commentary_source FROM balls WHERE match_id = $1 AND seq > $2 ORDER BY seq ASC LIMIT $3',
         [matchId, since, limit],
       );
       return rows.map(rowToBall);
     },
     async lastBall(matchId) {
-      const { rows } = await db.query('SELECT data, commentary FROM balls WHERE match_id = $1 ORDER BY seq DESC LIMIT 1', [matchId]);
+      const { rows } = await db.query('SELECT data, commentary, commentary_source FROM balls WHERE match_id = $1 ORDER BY seq DESC LIMIT 1', [matchId]);
       return rows[0] ? rowToBall(rows[0]) : null;
     },
     async ballsForInnings(matchId, fromInnings, toInnings = fromInnings) {
       const { rows } = await db.query(
-        'SELECT data, commentary FROM balls WHERE match_id = $1 AND innings BETWEEN $2 AND $3 ORDER BY seq ASC',
+        'SELECT data, commentary, commentary_source FROM balls WHERE match_id = $1 AND innings BETWEEN $2 AND $3 ORDER BY seq ASC',
         [matchId, fromInnings, toInnings],
       );
       return rows.map(rowToBall);
@@ -93,6 +97,10 @@ export function createStore(db) {
         [matchId, innings, over],
       );
       return rows[0].runs;
+    },
+    async seqBounds(matchId) {
+      const { rows } = await db.query('SELECT min(seq) AS oldest, max(seq) AS latest FROM balls WHERE match_id = $1', [matchId]);
+      return { oldestSeq: rows[0]?.oldest === null ? 0 : Number(rows[0].oldest), latestSeq: rows[0]?.latest === null ? 0 : Number(rows[0].latest) };
     },
     async pruneBalls(matchId, keepFromInnings) {
       const r = await db.query('DELETE FROM balls WHERE match_id = $1 AND innings < $2', [matchId, keepFromInnings]);
@@ -136,6 +144,11 @@ export function createStore(db) {
       );
       return rows.map(toPrediction);
     },
+    /** Abandoned overs (admin new game) can never be scored, so their pending predictions are voided. */
+    async voidPendingPredictions(matchId, fromInnings) {
+      const r = await db.query('DELETE FROM predictions WHERE match_id = $1 AND innings >= $2 AND points IS NULL', [matchId, fromInnings]);
+      return r.rowCount;
+    },
     async scoreOver(matchId, innings, over, actualRuns) {
       const pts = BUCKETS.map((b) => pointsFor(b, actualRuns));
       const r = await db.query(
@@ -157,20 +170,26 @@ export function createStore(db) {
       return out;
     },
     async leaderboard(matchId, limit = 50) {
+      // Only fans with at least one scored over; equal points and exact hits share a rank.
       const { rows } = await db.query(
-        `SELECT u.id AS user_id, u.name,
-                coalesce(sum(p.points), 0)::int AS points,
-                count(*) FILTER (WHERE p.points IS NOT NULL)::int AS scored,
-                count(*) FILTER (WHERE p.points = 10)::int AS exact,
-                min(p.created_at) AS first_at
-         FROM predictions p JOIN users u ON u.id = p.user_id
-         WHERE p.match_id = $1
-         GROUP BY u.id, u.name
+        `SELECT user_id, name, points, scored, exact,
+                rank() OVER (ORDER BY points DESC, exact DESC)::int AS rank
+         FROM (
+           SELECT u.id AS user_id, u.name,
+                  coalesce(sum(p.points), 0)::int AS points,
+                  count(*) FILTER (WHERE p.points IS NOT NULL)::int AS scored,
+                  count(*) FILTER (WHERE p.points = 10)::int AS exact,
+                  min(p.created_at) AS first_at
+           FROM predictions p JOIN users u ON u.id = p.user_id
+           WHERE p.match_id = $1
+           GROUP BY u.id, u.name
+         ) t
+         WHERE scored > 0
          ORDER BY points DESC, exact DESC, first_at ASC
          LIMIT $2`,
         [matchId, limit],
       );
-      return rows.map((r, i) => ({ rank: i + 1, userId: r.user_id, name: r.name, points: r.points, predictions: r.scored, exact: r.exact }));
+      return rows.map((r) => ({ rank: r.rank, userId: r.user_id, name: r.name, points: r.points, predictions: r.scored, exact: r.exact }));
     },
 
     // ---------- chat ----------
@@ -217,6 +236,12 @@ export function createStore(db) {
     async kvGet(key) {
       const { rows } = await db.query('SELECT value FROM kv WHERE key = $1', [key]);
       return rows[0]?.value ?? null;
+    },
+    async kvSet(key, value) {
+      await db.query('INSERT INTO kv (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value', [key, JSON.stringify(value)]);
+    },
+    async kvDelete(key) {
+      await db.query('DELETE FROM kv WHERE key = $1', [key]);
     },
     async kvSetIfAbsent(key, value) {
       await db.query('INSERT INTO kv (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING', [key, JSON.stringify(value)]);

@@ -16,7 +16,7 @@ export function createHub({ server, store, bus, log = console }) {
 
   server.on('upgrade', (req, socket, head) => {
     const url = new URL(req.url, 'http://localhost');
-    if (url.pathname !== '/ws') {
+    if (url.pathname !== '/ws' && url.pathname !== '/ws/') {
       socket.destroy();
       return;
     }
@@ -31,7 +31,8 @@ export function createHub({ server, store, bus, log = console }) {
   function sendRaw(client, raw) {
     const { ws } = client;
     if (ws.readyState !== ws.OPEN) return;
-    if (ws.bufferedAmount > MAX_BUFFERED_BYTES) {
+    // The slow-consumer cut-off applies to live traffic only; replay paces itself instead.
+    if (!client.replaying && ws.bufferedAmount > MAX_BUFFERED_BYTES) {
       // A client this far behind is dropped; it reconnects with its last seq and replays.
       stats.dropped += 1;
       ws.terminate();
@@ -66,7 +67,8 @@ export function createHub({ server, store, bus, log = console }) {
   async function onConnection(ws, url) {
     const matchId = url.searchParams.get('matchId') || 'demo';
     const sinceRaw = url.searchParams.get('since');
-    const since = sinceRaw !== null && /^\d+$/.test(sinceRaw) ? Number(sinceRaw) : null;
+    const sinceInvalid = sinceRaw !== null && sinceRaw !== '' && !/^\d+$/.test(sinceRaw);
+    let since = sinceRaw !== null && /^\d+$/.test(sinceRaw) ? Number(sinceRaw) : null;
     const match = await store.getMatch(matchId).catch(() => null);
     if (!match) {
       ws.send(JSON.stringify({ type: 'error', error: 'match_not_found', matchId }));
@@ -93,13 +95,23 @@ export function createHub({ server, store, bus, log = console }) {
     ws.on('error', () => {});
 
     try {
-      const latest = await store.lastBall(matchId);
-      sendRaw(client, JSON.stringify({ type: 'hello', matchId, since, latestSeq: latest?.seq ?? 0, serverTime: Date.now() }));
+      const { oldestSeq, latestSeq } = await store.seqBounds(matchId);
+      // A since the server never issued (e.g. after a database reset) would silently swallow
+      // every live ball up to it. Treat it as "start from now" and tell the client to resync.
+      const resync = since !== null && since > latestSeq;
+      if (resync) since = latestSeq;
+      sendRaw(client, JSON.stringify({ type: 'hello', matchId, since, latestSeq, oldestSeq, resync, serverTime: Date.now() }));
+      if (sinceInvalid) sendRaw(client, JSON.stringify({ type: 'error', error: 'invalid_since', message: 'since must be a non-negative integer; streaming live balls only' }));
       let replayed = 0;
       if (since === null) {
         // Live-only connection: start right after the newest stored ball.
-        client.lastSeq = latest?.seq ?? 0;
+        client.lastSeq = latestSeq;
       } else {
+        client.lastSeq = since;
+        if (oldestSeq && since < oldestSeq - 1) {
+          // Balls this old were pruned: say so instead of leaving a silent hole.
+          sendRaw(client, JSON.stringify({ type: 'gap', from: since + 1, to: oldestSeq - 1, reason: 'pruned' }));
+        }
         let cursor = since;
         for (;;) {
           const page = await store.ballsSince(matchId, cursor, REPLAY_PAGE);
@@ -110,6 +122,7 @@ export function createHub({ server, store, bus, log = console }) {
           }
           if (page.length < REPLAY_PAGE) break;
           cursor = page[page.length - 1].seq;
+          await drained(ws);
         }
       }
       client.replaying = false;
@@ -120,6 +133,13 @@ export function createHub({ server, store, bus, log = console }) {
     } catch (err) {
       log.error('[hub] replay failed', err.message);
       ws.close(1011, 'replay failed');
+    }
+  }
+
+  /** Wait until the socket's send buffer has room (or give up after 10 s). */
+  async function drained(ws) {
+    for (let i = 0; i < 200 && ws.readyState === ws.OPEN && ws.bufferedAmount > 256 * 1024; i += 1) {
+      await new Promise((r) => setTimeout(r, 50));
     }
   }
 
@@ -136,6 +156,7 @@ export function createHub({ server, store, bus, log = console }) {
 
   return {
     stats: () => ({ ...stats, rooms: rooms.size }),
+    viewers: (matchId) => rooms.get(matchId)?.size || 0,
     close() {
       clearInterval(heartbeat);
       for (const set of rooms.values()) for (const c of set) c.ws.terminate();

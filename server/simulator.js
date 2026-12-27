@@ -2,6 +2,7 @@
 // State is rebuilt from the last stored ball, so a restart (or a new leader instance after
 // failover) continues the same innings with the next seq.
 import { oversLabel, runRate } from './cricket.js';
+import { MAX_BALL_INTERVAL_MS as MAX_INTERVAL } from './config.js';
 
 export const SQUADS = {
   'Mumbai Monsoons': ['Arjun Mehta', 'Rohan Kulkarni', 'Vikram Rao', 'Siddharth Iyer', 'Kabir Shah', 'Aditya Desai', 'Nikhil Patil', 'Harsh Joshi', 'Pranav Naik', 'Yash Thakur', 'Omkar Sawant'],
@@ -250,6 +251,10 @@ export function nextBall(st, seq, { forced = null, rng = Math.random } = {}) {
  * Runs one timer per live match. Ticks are serialized per match so an admin "step"
  * and the timer can never produce two balls with the same seq.
  */
+export const newGameKey = (matchId) => `newgame:${matchId}`;
+
+const simError = (status, code, message) => Object.assign(new Error(message), { status, code });
+
 export class Simulator {
   constructor({ store, bus, config, onBall = () => {}, decorate = (b) => b, log = console }) {
     this.store = store;
@@ -258,6 +263,7 @@ export class Simulator {
     this.onBall = onBall;
     this.decorate = decorate;
     this.log = log;
+    this.onNewGame = null; // (matchId, {game, abandonedFrom}) => Promise
     this.sims = new Map();
     this.running = false;
   }
@@ -270,33 +276,42 @@ export class Simulator {
 
   stop() {
     this.running = false;
-    for (const sim of this.sims.values()) clearTimeout(sim.timer);
+    for (const sim of this.sims.values()) { clearTimeout(sim.timer); clearTimeout(sim.resumeTimer); }
     this.sims.clear();
   }
 
   async startMatch(match, { intervalMs } = {}) {
     if (this.sims.has(match.id)) return this.sims.get(match.id);
     const last = await this.store.lastBall(match.id);
+    // An admin "new game" that hasn't bowled its first ball yet survives a restart.
+    const marker = await this.store.kvGet(newGameKey(match.id));
+    const pendingNewGame = Boolean(marker && last && marker.afterSeq === last.seq);
     const sim = {
       match,
-      state: restoreState(match, last),
+      state: pendingNewGame ? freshInnings(match, { game: marker.game, innings: marker.innings, inningsOfGame: 1 }) : restoreState(match, last),
       seq: last ? last.seq : 0,
+      pendingNewGame,
       paused: false,
-      intervalMs: intervalMs || this.config.ballIntervalMs,
+      intervalMs: Math.min(MAX_INTERVAL, intervalMs || this.config.ballIntervalMs),
       timer: null,
+      resumeTimer: null,
+      lastTickAt: 0,
       chain: Promise.resolve(),
     };
     this.sims.set(match.id, sim);
-    this.schedule(sim);
+    this.schedule(sim, Math.min(sim.intervalMs, 500)); // resume quickly after a restart
     return sim;
   }
 
-  schedule(sim) {
+  schedule(sim, delay) {
     clearTimeout(sim.timer);
     if (!this.running || sim.paused || !this.sims.has(sim.match.id)) return;
+    // Fixed cadence: subtract the time the last tick took, so I/O never stretches the gap.
+    const wait = delay ?? Math.max(0, sim.intervalMs - (Date.now() - sim.lastTickAt));
     sim.timer = setTimeout(() => {
+      sim.lastTickAt = Date.now();
       this.tick(sim.match.id).finally(() => this.schedule(sim));
-    }, sim.intervalMs);
+    }, wait);
     sim.timer.unref?.();
   }
 
@@ -323,6 +338,10 @@ export class Simulator {
     }
     sim.seq = ball.seq;
     sim.state = stateAfter(sim.match, ball, draft);
+    if (sim.pendingNewGame) {
+      sim.pendingNewGame = false;
+      this.store.kvDelete(newGameKey(sim.match.id)).catch(() => {});
+    }
     await this.bus.publish(sim.match.id, ball);
     if (ball.gameResult && sim.match.looping) {
       const keepFrom = ball.innings + 1 - 2 * Math.max(1, this.config.keepGames - 1);
@@ -343,45 +362,65 @@ export class Simulator {
     let sim = this.sims.get(matchId);
     switch (action) {
       case 'step': {
-        if (!sim) throw Object.assign(new Error('match is not running'), { status: 409 });
+        if (!sim) throw simError(409, 'match_not_running', 'Match is not running; start it first');
         const ball = await this.tick(matchId, normalizeForced(outcome));
         return { ok: true, ball };
       }
-      case 'pause':
-        if (sim) { sim.paused = true; clearTimeout(sim.timer); }
-        return { ok: true, paused: true };
+      case 'pause': {
+        if (!sim) throw simError(409, 'match_not_running', 'Match is not running');
+        sim.paused = true;
+        clearTimeout(sim.timer);
+        clearTimeout(sim.resumeTimer);
+        // The looping demo must stay "always live": a forgotten pause undoes itself.
+        if (sim.match.looping && this.config.demoMaxPauseMs > 0) {
+          sim.resumeTimer = setTimeout(() => { sim.paused = false; this.schedule(sim); }, this.config.demoMaxPauseMs);
+          sim.resumeTimer.unref?.();
+        }
+        return { ok: true, paused: true, autoResumeMs: sim.match.looping ? this.config.demoMaxPauseMs : null };
+      }
       case 'resume':
-        if (sim) { sim.paused = false; this.schedule(sim); }
+        if (!sim) throw simError(409, 'match_not_running', 'Match is not running');
+        sim.paused = false;
+        clearTimeout(sim.resumeTimer);
+        this.schedule(sim);
         return { ok: true, paused: false };
       case 'speed': {
-        const ms = Math.min(3000, Math.max(200, Number(intervalMs) || this.config.ballIntervalMs));
+        const ms = Math.min(MAX_INTERVAL, Math.max(200, Number(intervalMs) || this.config.ballIntervalMs));
         if (sim) { sim.intervalMs = ms; this.schedule(sim); }
         return { ok: true, intervalMs: ms };
       }
       case 'start': {
         const match = await this.store.getMatch(matchId);
-        if (!match) throw Object.assign(new Error('match not found'), { status: 404 });
+        if (!match) throw simError(404, 'match_not_found', 'Match not found');
         await this.store.setMatchStatus(matchId, 'live');
         sim = await this.startMatch({ ...match, status: 'live' }, { intervalMs });
         return { ok: true, started: true };
       }
       case 'stop':
+        if (sim?.match.looping || matchId === 'demo') throw simError(409, 'demo_always_live', 'The looping demo match cannot be stopped; use pause (it auto-resumes)');
         if (sim) { clearTimeout(sim.timer); this.sims.delete(matchId); }
         await this.store.setMatchStatus(matchId, 'stopped');
         return { ok: true, stopped: true };
       case 'newgame':
       case 'reset': {
         // seq keeps increasing across games so connected clients never see it go backwards.
-        if (!sim) throw Object.assign(new Error('match is not running'), { status: 409 });
+        if (!sim) throw simError(409, 'match_not_running', 'Match is not running');
         await sim.chain;
         const last = await this.store.lastBall(matchId);
         const game = last ? last.game + 1 : 1;
-        sim.state = freshInnings(sim.match, { game, innings: 2 * game - 1, inningsOfGame: 1 });
-        await this.bus.publish(matchId, { type: 'new_game', matchId, game });
-        return { ok: true, game };
+        const innings = 2 * game - 1;
+        sim.state = freshInnings(sim.match, { game, innings, inningsOfGame: 1 });
+        sim.pendingNewGame = Boolean(last);
+        if (last) {
+          // Predictions open for the new game's first over straight away (see openOver in app.js).
+          await this.store.kvSet(newGameKey(matchId), { game, innings, afterSeq: last.seq });
+          if (this.onNewGame) await this.onNewGame(matchId, { game, abandonedFrom: last.innings });
+        }
+        await this.bus.publish(matchId, { type: 'new_game', matchId, game, innings });
+        return { ok: true, game, innings };
       }
       default:
-        throw Object.assign(new Error(`unknown action "${action}"`), { status: 400 });
+        throw simError(400, 'unknown_action', `Unknown action "${action}". Use step, pause, resume, speed, start, stop or newgame`);
     }
   }
 
