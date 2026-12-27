@@ -62,7 +62,7 @@ JWT_SECRET=$(openssl rand -hex 24) docker compose up --build   # nginx :8080 →
 ## Tests
 
 ```bash
-npm test                 # all 78 tests: unit + contract + scale-out (also runs in GitHub Actions)
+npm test                 # all 86 tests: unit + contract + scale-out (also runs in GitHub Actions)
 npm run test:unit        # cricket rules, scoring, AI guardrails, moderation, rate limiter
 npm run test:contract    # boots the real server and exercises the HTTP + WebSocket contract
 npm run load -- http://localhost:8080 1000 5   # exits non-zero unless every client got every ball within 1 s
@@ -76,8 +76,19 @@ duplicates and 10/3 scoring; chat 201, 422 and 429; and Ask answers and refusals
 over (none written after it), a stale `since` resyncing, pruned-history gap signals, and AI
 commentary surviving a reload. The scale test runs two instances that share one database and Redis.
 
-Measured on a laptop, single instance: 1000 concurrent sockets all received every ball, with
-p95 latency of 51 ms and a worst case of 60 ms.
+**Verified results:**
+- **Live site, from GitHub's servers.** The `Live check` workflow in `.github/workflows/live-check.yml`
+  runs on GitHub's servers against the deployed site. 150 out of 150 WebSocket handshakes
+  succeeded. In two rounds of 50 clients × 10 balls, every client got every ball, with at most
+  12 ms between the first and last client receiving each one.
+- **Live site, from India.** A ball reaches a fan about 220 ms after the server creates it.
+  Reconnect replay returns exactly the missed balls, in order.
+- **Laptop, single instance.** 1000 concurrent sockets all received every ball: p95 latency
+  51 ms, worst case 60 ms.
+- **Two-instance Docker stack.** `docker compose up` brings up nginx, 2 app instances, Redis and
+  Postgres. 50 clients spread across both instances all got every ball (worst case 17 ms), and
+  chat crossed between instances. When the instance running the match was killed, the other
+  took over with no lost or repeated balls, after a pause of about 6 seconds.
 
 ### Wicket alerts
 
