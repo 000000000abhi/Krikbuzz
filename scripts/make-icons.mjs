@@ -28,4 +28,25 @@ function icon(size) {
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(px)), chunk('IEND', Buffer.alloc(0))]);
 }
 for (const s of [192, 512]) fs.writeFileSync(`client/public/icon-${s}.png`, icon(s));
+
+// Notification badge: Android draws it from the alpha channel only, so it must be a white
+// glyph on a transparent background.
+function badge(size) {
+  const px = Buffer.alloc(size * (size * 4 + 1));
+  const cx = size / 2, r = size * 0.42, seam = size * 0.16;
+  for (let y = 0; y < size; y++) {
+    px[y * (size * 4 + 1)] = 0;
+    for (let x = 0; x < size; x++) {
+      const i = y * (size * 4 + 1) + 1 + x * 4;
+      const d = Math.hypot(x - cx, y - cx);
+      const onSeam = Math.abs(Math.abs(x - cx) - seam) < size * 0.035;
+      const a = d < r && !onSeam ? 255 : 0;
+      px[i] = 255; px[i + 1] = 255; px[i + 2] = 255; px[i + 3] = a;
+    }
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(size, 0); ihdr.writeUInt32BE(size, 4); ihdr[8] = 8; ihdr[9] = 6;
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(px)), chunk('IEND', Buffer.alloc(0))]);
+}
+fs.writeFileSync('client/public/badge-96.png', badge(96));
 console.log('icons written');

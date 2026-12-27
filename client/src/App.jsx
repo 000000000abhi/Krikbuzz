@@ -98,6 +98,10 @@ export default function App() {
       case 'replay_done':
         if (msg.reconnect) refreshSide();
         break;
+      case 'new_game':
+        if (msg.innings) dispatch({ type: 'new_game', innings: msg.innings });
+        toast({ title: `New game started (game ${msg.game})`, body: 'Predictions are open for the first over.' });
+        break;
       case 'fatal':
         toast({ title: 'Live updates stopped', body: 'This match is no longer available.' });
         break;

@@ -12,6 +12,7 @@ export const initialState = {
   chat: [],
   lastOver: null,
   flash: null,
+  openOverride: null, // server-announced open over (admin "new game") until the next ball
 };
 
 const MAX_CHAT = 100;
@@ -19,9 +20,16 @@ const MAX_CHAT = 100;
 export function reducer(state, action) {
   switch (action.type) {
     case 'loaded': {
-      const { match, balls, summaries, leaderboard, chat, __offline } = action.data;
-      const lastSeq = balls.length ? balls[balls.length - 1].seq : (action.data.latestSeq ?? action.data.scoreboard?.lastSeq ?? 0);
-      return { ...state, status: 'ready', error: null, offlineSnapshot: Boolean(__offline), match, balls, lastSeq, summaries, leaderboard, chat };
+      const { match, summaries, leaderboard, chat, __offline } = action.data;
+      const snapLast = action.data.balls.length ? action.data.balls[action.data.balls.length - 1].seq : (action.data.latestSeq ?? action.data.scoreboard?.lastSeq ?? 0);
+      // Keep live balls that arrived while the snapshot was in flight (same game, newer seq),
+      // so a reload during live play never drops a delivery.
+      const game = action.data.balls[0]?.game;
+      const newer = state.balls.filter((b) => b.seq > snapLast && (game === undefined || b.game === game));
+      const balls = [...action.data.balls, ...newer];
+      const lastSeq = balls.length ? balls[balls.length - 1].seq : snapLast;
+      const serverOpen = newer.length ? null : action.data.open || null; // stale if balls arrived since
+      return { ...state, status: 'ready', error: null, offlineSnapshot: Boolean(__offline), match, balls, lastSeq, summaries, leaderboard, chat, openOverride: serverOpen };
     }
     case 'error':
       return state.status === 'ready' ? state : { ...state, status: 'error', error: action.error };
@@ -35,7 +43,7 @@ export function reducer(state, action) {
       const sameGame = !state.balls.length || state.balls[0].game === ball.game;
       const balls = sameGame ? [...state.balls, ball] : [ball];
       const flash = ball.isWicket ? 'W' : ball.runsBat === 6 ? '6' : ball.runsBat === 4 ? '4' : null;
-      return { ...state, balls, lastSeq: ball.seq, flash: flash ? { kind: flash, seq: ball.seq } : state.flash, offlineSnapshot: false };
+      return { ...state, balls, lastSeq: ball.seq, flash: flash ? { kind: flash, seq: ball.seq } : state.flash, offlineSnapshot: false, openOverride: null };
     }
     case 'commentary':
       return { ...state, balls: state.balls.map((b) => (b.seq === action.seq ? { ...b, commentary: action.text, commentarySource: action.source } : b)) };
@@ -46,6 +54,8 @@ export function reducer(state, action) {
       return { ...state, leaderboard: action.leaderboard };
     case 'summary':
       return { ...state, summaries: [action.summary, ...state.summaries.filter((s) => s.innings !== action.summary.innings)].slice(0, 6) };
+    case 'new_game':
+      return { ...state, openOverride: { innings: action.innings, over: 0 } };
     case 'over_complete':
       return { ...state, lastOver: action.data };
     default:
@@ -58,6 +68,7 @@ export function derive(state) {
   const board = buildScoreboard(state.match, state.balls, state.match.maxOvers);
   const scorecard = buildScorecard(state.balls);
   const last = state.balls[state.balls.length - 1] || null;
-  const open = openOverFor(last, state.match.maxOvers);
+  // The server's view wins when it announced one (e.g. after an admin "new game").
+  const open = state.openOverride || openOverFor(last, state.match.maxOvers);
   return { board, scorecard, open, last };
 }

@@ -26,10 +26,11 @@ export function useMatchSocket({ matchId, enabled, getLastSeq, onMessage }) {
     let stopped = false;
     let lastMessageAt = Date.now();
     let connects = 0;
+    let fatal = false; // e.g. the match doesn't exist: never reconnect
 
     const connect = () => {
       clearTimeout(timer);
-      if (stopped) return;
+      if (stopped || fatal) return;
       if (!navigator.onLine) {
         setStatus('offline');
         return;
@@ -56,6 +57,7 @@ export function useMatchSocket({ matchId, enabled, getLastSeq, onMessage }) {
       socket.onclose = (ev) => {
         if (stopped || socket !== ws) return;
         if (FATAL_CODES.has(ev.code)) {
+          fatal = true;
           setStatus('offline');
           handler.current({ type: 'fatal', code: ev.code, reason: ev.reason });
           return;
@@ -68,13 +70,21 @@ export function useMatchSocket({ matchId, enabled, getLastSeq, onMessage }) {
       socket.onerror = () => socket.close();
     };
 
-    const reconnectNow = () => {
+    // Drop the current socket without waiting for its close handshake (which can take ~60 s on
+    // a half-open connection) and connect a fresh one straight away.
+    const replace = () => {
+      if (fatal || stopped) return;
+      const old = ws;
+      ws = null; // the old socket's onclose sees socket !== ws and is ignored
+      if (old) { try { old.close(); } catch { /* already closed */ } }
       attempt = 0;
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.close(); // onclose schedules a fast reconnect
-      } else if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
-        connect();
-      }
+      setStatus('reconnecting');
+      connect();
+    };
+    const reconnectNow = () => {
+      if (fatal) return;
+      if (ws && ws.readyState === WebSocket.CONNECTING) return;
+      replace();
     };
     const onOnline = () => reconnectNow(); // the old socket may be bound to a dead network
     const onOffline = () => setStatus('offline');
@@ -85,7 +95,7 @@ export function useMatchSocket({ matchId, enabled, getLastSeq, onMessage }) {
     const watchdog = setInterval(() => {
       if (!ws || ws.readyState !== WebSocket.OPEN) return;
       if (Date.now() - lastMessageAt > SILENCE_LIMIT_MS) {
-        ws.close();
+        replace();
         return;
       }
       try { ws.send(JSON.stringify({ type: 'ping' })); } catch { /* closing */ }
