@@ -2,6 +2,18 @@
 // and stored in the database, so every instance (and every restart) uses the same keys.
 import webpush from 'web-push';
 
+// Only real browser push services: the server must never POST to an arbitrary URL.
+const PUSH_HOSTS = [/^fcm\.googleapis\.com$/, /^updates\.push\.services\.mozilla\.com$/, /\.notify\.windows\.com$/, /^web\.push\.apple\.com$/, /\.push\.apple\.com$/];
+const b64len = (s) => (typeof s === 'string' && /^[A-Za-z0-9_-]+=*$/.test(s) ? Buffer.from(s, 'base64url').length : -1);
+
+export function validSubscription(sub) {
+  if (!sub || typeof sub.endpoint !== 'string' || sub.endpoint.length > 1000) return false;
+  let url;
+  try { url = new URL(sub.endpoint); } catch { return false; }
+  if (url.protocol !== 'https:' || !PUSH_HOSTS.some((re) => re.test(url.hostname))) return false;
+  return b64len(sub.keys?.p256dh) === 65 && b64len(sub.keys?.auth) === 16;
+}
+
 export async function createPush({ store, config, log = console }) {
   let keys = null;
   if (process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY) {
@@ -14,9 +26,7 @@ export async function createPush({ store, config, log = console }) {
   return {
     publicKey: keys.publicKey,
     async subscribe(matchId, sub) {
-      if (!sub || typeof sub.endpoint !== 'string' || !/^https:\/\//.test(sub.endpoint) || !sub.keys?.p256dh || !sub.keys?.auth) {
-        throw Object.assign(new Error('invalid push subscription'), { status: 400 });
-      }
+      if (!validSubscription(sub)) throw Object.assign(new Error('invalid push subscription'), { status: 400, code: 'invalid_subscription' });
       await store.savePushSubscription(matchId, { endpoint: sub.endpoint, keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth } });
     },
     unsubscribe: (endpoint) => store.deletePushSubscription(endpoint),
