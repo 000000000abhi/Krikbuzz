@@ -137,24 +137,44 @@ The app is a single Docker service: API, WebSocket hub, simulator, and the built
 It needs a host that runs a process 24/7 with WebSockets (Render, Railway, Fly.io, a VM).
 Serverless platforms such as Vercel can't hold WebSockets or run the always-live simulator.
 
-**Render (one-click Blueprint, `render.yaml`):**
+**Free deployment: Render (app) + Supabase (database), using `render.yaml`:**
 
-1. Render Dashboard → **New** → **Blueprint** → connect GitHub and pick this repository.
-2. Render reads `render.yaml` and shows a web service, `krikbuzz-live` (Docker, Starter), and a
-   Postgres database, `krikbuzz-db` (Basic 256 MB), both in Singapore. `DATABASE_URL` is wired in
-   and `JWT_SECRET` is generated for you.
-3. Fill in the two prompted values: `ADMIN_PASSWORD` (10 or more characters) and `LLM_API_KEY` (a
-   free Groq key works; `LLM_PROVIDER` is preset to `groq`). Click **Apply**.
-4. Wait for the first deploy to go live (a few minutes), then open `https://<service>.onrender.com`.
+*Database, Supabase free plan.* Render's free Postgres is deleted after 30 days, and Neon's free
+tier caps compute hours (one write every 2 s would exhaust it before 31 January). Supabase's free
+database has neither limit, and it only pauses after a week with no activity, which can't happen
+while the match is running.
+
+1. At https://supabase.com, create a project, preferably in the Mumbai region, and note the
+   database password.
+2. Click **Connect** and copy the **Session pooler** connection string, the one ending in
+   `pooler.supabase.com:5432/postgres`. Replace `[YOUR-PASSWORD]` with your password. Use the
+   session pooler because the direct connection is IPv6-only, which Render's free plan can't reach.
+
+*App, Render free plan.*
+
+3. Render Dashboard → **New** → **Blueprint** → connect GitHub and pick this repository.
+4. Render reads `render.yaml`: one web service, `krikbuzz-live` (Docker, free plan, Singapore).
+   `JWT_SECRET` is generated for you. Fill in three values:
+   - `DATABASE_URL`: the Supabase string from step 2;
+   - `ADMIN_PASSWORD`: 10 or more characters;
+   - `LLM_API_KEY`: a free key from https://console.groq.com (`LLM_PROVIDER` is preset to `groq`).
+
+   Then click **Apply**.
+5. Wait for the first deploy (a few minutes), then open `https://<service>.onrender.com`.
    `/api/health` should return `{"status":"ok"}`.
 
-Both plans are paid (about $7 and $6 a month) on purpose. The demo match has to keep playing
-until 31 January, and Render's free web services sleep when idle while its free databases expire
-after 30 days. The simulator resumes from the last stored ball after any restart or redeploy.
-Add a free uptime monitor on `/api/health` so you hear about outages before the graders do.
+**Staying up on free plans.** A free Render service sleeps after 15 minutes without inbound
+traffic. That would stop the always-live match and make the first visitor wait about a minute.
+The app prevents this by pinging its own public URL (`RENDER_EXTERNAL_URL`, set by Render) every
+10 minutes. Render gives 750 free hours a month, enough for one service running all of January
+(744 hours). As a second safety net, and to get outage alerts, add a free monitor (UptimeRobot or
+cron-job.org) on `https://<service>.onrender.com/api/health` every 5 minutes. Render can still
+restart free instances. When it does, the simulator resumes from the last ball stored in
+Supabase, and clients reconnect and replay what they missed.
 
-Elsewhere: any Postgres that can run 24/7 works as `DATABASE_URL`. Neon's free tier caps
-compute hours, and at one write every 2 s it would be suspended before 31 January.
+**Paid alternative.** In `render.yaml`, set `plan: starter` and add a Render Postgres
+`databases:` entry with `plan: basic-256mb`, wired in with `fromDatabase`. That costs about
+$13 a month, with no sleeping and no external database.
 
 **Notes:**
 

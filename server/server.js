@@ -172,7 +172,19 @@ export async function startServer(overrides = {}, { llmFetch, log = console, db:
   const { port } = server.address();
   log.info(`[krikbuzz] ${config.instanceId} listening on :${port} (db=${db.kind}, bus=${bus.kind}, llm=${llms.ask.enabled ? `${llms.ask.provider}/${llms.ask.model}` : 'off'}, commentary=${llms.commentary.enabled ? `${llms.commentary.provider}/${llms.commentary.model}` : 'template'})`);
 
+  // Keep-awake for free hosts: a request to our own public URL counts as inbound traffic.
+  let keepAliveTimer = null;
+  if (config.keepAliveUrl && config.keepAliveMs > 0) {
+    const target = `${config.keepAliveUrl.replace(/\/$/, '')}/api/health`;
+    keepAliveTimer = setInterval(() => {
+      fetch(target, { signal: AbortSignal.timeout(10_000) }).catch((err) => log.warn(`[keepalive] ${err.message}`));
+    }, config.keepAliveMs);
+    keepAliveTimer.unref();
+    log.info(`[keepalive] pinging ${target} every ${Math.round(config.keepAliveMs / 60_000)} min`);
+  }
+
   async function close() {
+    clearInterval(keepAliveTimer);
     clearInterval(leaderTimer);
     simulator.stop();
     if (isLeader && bus.redis) await bus.redis.eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end", 1, LEADER_KEY, token).catch(() => {});

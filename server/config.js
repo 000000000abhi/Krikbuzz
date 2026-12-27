@@ -24,6 +24,11 @@ export function loadConfig(overrides = {}, { log = console, production = process
     port: int(env.PORT, 8080),
     instanceId: env.INSTANCE_ID || `api-${crypto.randomBytes(3).toString('hex')}`,
     databaseUrl: env.DATABASE_URL || '',
+    dbPoolMax: int(env.DB_POOL_MAX, 5),
+    // Free hosts (Render free) sleep after ~15 min without inbound traffic, which would stop the
+    // always-live demo. Pinging our own public URL keeps it awake. Render sets RENDER_EXTERNAL_URL.
+    keepAliveUrl: env.KEEP_ALIVE_URL || env.RENDER_EXTERNAL_URL || '',
+    keepAliveMs: int(env.KEEP_ALIVE_MS, 10 * 60_000),
     pgliteDir: env.PGLITE_DIR || './.data/pglite',
     redisUrl: env.REDIS_URL || '',
     jwtSecret: env.JWT_SECRET || 'dev-only-secret-change-me',

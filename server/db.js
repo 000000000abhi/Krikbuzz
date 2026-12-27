@@ -86,8 +86,16 @@ export async function createDb(config) {
   let db;
   if (config.databaseUrl) {
     const { default: pg } = await import('pg');
-    const ssl = /sslmode=require|neon\.tech|supabase|render\.com/.test(config.databaseUrl) ? { rejectUnauthorized: false } : undefined;
-    const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 10, ssl });
+    // Hosted Postgres (Supabase, Neon, Render) needs TLS. Their certificates aren't in Node's
+    // trust store, and recent pg versions treat "sslmode=require" in the URL as full
+    // verification, so the URL flag is removed and TLS is configured here instead.
+    const url = new URL(config.databaseUrl);
+    const wantsTls = url.searchParams.has('sslmode') || /neon\.tech|supabase|render\.com/.test(url.hostname);
+    url.searchParams.delete('sslmode');
+    const ssl = wantsTls && url.searchParams.get('ssl') !== 'false' ? { rejectUnauthorized: false } : undefined;
+    // Small pool: free-tier poolers (e.g. Supabase session mode) allow only a few clients.
+    const pool = new pg.Pool({ connectionString: url.toString(), max: config.dbPoolMax || 5, ssl, connectionTimeoutMillis: 10_000, idleTimeoutMillis: 30_000 });
+    pool.on('error', (err) => console.error('[db] idle client error', err.message)); // never crash on a dropped connection
     db = {
       kind: 'postgres',
       async query(sql, params = []) {
