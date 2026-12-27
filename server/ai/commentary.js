@@ -29,7 +29,7 @@ const SYSTEM = [
   'Only name players that appear in the JSON. Write numbers as digits. No hashtags, no emojis, no quotes.',
 ].join(' ');
 
-export function createCommentator({ llm, perMinute = 25, log = console }) {
+export function createCommentator({ llm, perMinute = 30, hasViewers = () => true, log = console }) {
   // Token bucket so a 1-ball-every-2s feed stays inside free-tier provider limits.
   let tokens = perMinute;
   let last = Date.now();
@@ -40,7 +40,7 @@ export function createCommentator({ llm, perMinute = 25, log = console }) {
   };
 
   async function generate(ball) {
-    if (!llm.enabled) return null;
+    if (!llm.enabled || !hasViewers(ball.matchId)) return null;
     refill();
     const exciting = ball.isWicket || ball.runsBat >= 4 || ball.inningsComplete;
     if (tokens < 1 || (!exciting && tokens < 3)) return null;
@@ -56,7 +56,7 @@ export function createCommentator({ llm, perMinute = 25, log = console }) {
     if (!raw) return null;
     const line = oneLine(raw.split('\n')[0]);
     if (line.length < 8) return null;
-    const verdict = checkGrounded(line, { ...facts, ballNumber: ball.ballInOver });
+    const verdict = checkGrounded(line, { ...facts, ballNumber: ball.ballInOver }, { strictNames: true });
     if (!verdict.ok) {
       log.info?.(`[commentary] rejected ungrounded line for seq ${ball.seq}: ${JSON.stringify(verdict)}`);
       return null;

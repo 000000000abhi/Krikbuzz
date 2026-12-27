@@ -15,7 +15,7 @@ export function createEngine({ store, bus, commentator, summarizer, push, log = 
     const text = await commentator.generate(ball);
     if (!text) return;
     await store.setCommentary(match.id, ball.seq, text, 'ai');
-    await bus.publish(match.id, { type: 'commentary', seq: ball.seq, text, source: 'ai' });
+    await bus.publish(match.id, { type: 'commentary', ballSeq: ball.seq, text, source: 'ai' });
   }
 
   async function inningsSummary(match, ball) {

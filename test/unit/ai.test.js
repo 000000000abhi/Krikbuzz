@@ -40,7 +40,7 @@ test('grounding guard rejects invented numbers and unknown players', () => {
 
 test('rule answers come straight from the scorecard', () => {
   const top = ruleAnswer('who is the top scorer?', facts);
-  assert.match(top, /Arjun Mehta 10\* \(4\)/);
+  assert.match(top, /Arjun Mehta 10\* \(4 balls, SR 250\)/);
   assert.match(ruleAnswer("what's the score", facts), /Mumbai Monsoons 18\/1 \(1\.1 ov/);
   assert.match(ruleAnswer('best bowler?', facts), /1\/17/);
   assert.match(ruleAnswer('How many runs has Rohan Kulkarni scored', facts), /Rohan Kulkarni — batting: 6 off 2 balls .*b /);
@@ -61,7 +61,7 @@ test('asker throws away an LLM answer that invents a number', async () => {
   const asker = createAsker({ llm: fakeLLM({ answerable: true, answer: 'The partnership is worth 73 runs.' }), log: silent });
   const res = await asker.answer('describe the bowling of the innings in one line', facts);
   assert.equal(res.answer, REFUSAL);
-  const ok = createAsker({ llm: fakeLLM({ answerable: true, answer: 'Mumbai Monsoons are 18/1 after 1.1 overs.' }), log: silent });
+  const ok = createAsker({ llm: fakeLLM({ answerable: true, answer: 'Mumbai Monsoons are 18/1 after 1.1 overs.', citations: ['innings[0].score', 'innings[0].overs'] }), log: silent });
   const res2 = await ok.answer('describe the innings in one line', facts);
   assert.equal(res2.source, 'ai');
 });

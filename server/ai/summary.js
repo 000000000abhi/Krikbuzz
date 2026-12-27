@@ -51,7 +51,7 @@ export function createSummarizer({ llm, log = console }) {
         { maxTokens: 120, temperature: 0.5, timeoutMs: 6000 },
       );
       const line = raw && oneLine(raw, 400);
-      if (line && checkGrounded(line, facts).ok) {
+      if (line && checkGrounded(line, facts, { strictNames: true }).ok) {
         text = line;
         source = 'ai';
       } else if (line) log.info?.('[summary] rejected ungrounded summary');

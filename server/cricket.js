@@ -271,17 +271,17 @@ export function templateCommentary(ball) {
     }[ball.wicketKind] || 'out';
     return `${who}, OUT! ${ball.dismissed || ball.batter} is ${how}. ${ball.battingTeam} ${ball.score.runs}/${ball.score.wickets}.`;
   }
-  if (ball.extraType === 'wide') return `${who}, wide down the leg side, ${ball.extras} extra.`;
-  if (ball.extraType === 'noball') return `${who}, no-ball${ball.runsBat ? ` and ${ball.runsBat} off the bat` : ''}.`;
-  if (ball.extraType === 'bye') return `${who}, ${ball.extras} bye${ball.extras > 1 ? 's' : ''}.`;
-  if (ball.extraType === 'legbye') return `${who}, ${ball.extras} leg bye${ball.extras > 1 ? 's' : ''}.`;
+  // Only facts carried by the ball: no invented shot types, lines or fielding positions.
+  const score = `${ball.battingTeam} ${ball.score.runs}/${ball.score.wickets}`;
+  if (ball.extraType === 'wide') return `${who}, wide, ${ball.extras} extra. ${score}.`;
+  if (ball.extraType === 'noball') return `${who}, no-ball${ball.runsBat ? ` and ${ball.runsBat} off the bat` : ''}. ${score}.`;
+  if (ball.extraType === 'bye') return `${who}, ${ball.extras} bye${ball.extras > 1 ? 's' : ''}. ${score}.`;
+  if (ball.extraType === 'legbye') return `${who}, ${ball.extras} leg bye${ball.extras > 1 ? 's' : ''}. ${score}.`;
   switch (ball.runsBat) {
-    case 0: return `${who}, no run, defended.`;
-    case 1: return `${who}, pushed for a single.`;
-    case 2: return `${who}, two runs, good running.`;
-    case 3: return `${who}, three runs into the deep.`;
-    case 4: return `${who}, FOUR! Raced to the boundary.`;
-    case 6: return `${who}, SIX! Launched into the stands.`;
-    default: return `${who}, ${ball.runsBat} runs.`;
+    case 0: return `${who}, no run. ${score}.`;
+    case 1: return `${who}, 1 run. ${score}.`;
+    case 4: return `${who}, FOUR! ${score}.`;
+    case 6: return `${who}, SIX! ${score}.`;
+    default: return `${who}, ${ball.runsBat} runs. ${score}.`;
   }
 }
