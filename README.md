@@ -134,19 +134,31 @@ innings break would break the brief's "a ball at least every 3 seconds".
 ## Deploying (stays up without you)
 
 The app is a single Docker service: API, WebSocket hub, simulator, and the built client.
+It needs a host that runs a process 24/7 with WebSockets (Render, Railway, Fly.io, a VM).
+Serverless platforms such as Vercel can't hold WebSockets or run the always-live simulator.
 
-1. **Postgres that can run 24/7.** The simulator writes a ball every 2 s, so the database never
-   idles. Neon's free tier caps compute hours, and at this load it is suspended after roughly
-   400 hours, before 31 January. Render's free Postgres expires after 30 days. Use one of these:
-   Supabase's free tier (it pauses only after a week with no activity), Railway Postgres, a paid
-   Neon plan, or Postgres on the same VM.
-2. On Render, create a **Web Service** from this repo (runtime Docker, or use `render.yaml`).
-   Set `DATABASE_URL`, `JWT_SECRET` (the blueprint generates one), `ADMIN_PASSWORD`,
-   `LLM_PROVIDER` and `LLM_API_KEY`.
-3. Use a plan that doesn't sleep (Starter), because the demo simulator must keep running. The
-   simulator resumes from the last stored ball after any restart. Add a free uptime monitor on
-   `/api/health` so you hear about outages before the graders do.
-4. **LLM quota.** Commentary makes up to one call per ball while at least one fan is connected
+**Render (one-click Blueprint, `render.yaml`):**
+
+1. Render Dashboard → **New** → **Blueprint** → connect GitHub and pick this repository.
+2. Render reads `render.yaml` and shows a web service, `krikbuzz-live` (Docker, Starter), and a
+   Postgres database, `krikbuzz-db` (Basic 256 MB), both in Singapore. `DATABASE_URL` is wired in
+   and `JWT_SECRET` is generated for you.
+3. Fill in the two prompted values: `ADMIN_PASSWORD` (10 or more characters) and `LLM_API_KEY` (a
+   free Groq key works; `LLM_PROVIDER` is preset to `groq`). Click **Apply**.
+4. Wait for the first deploy to go live (a few minutes), then open `https://<service>.onrender.com`.
+   `/api/health` should return `{"status":"ok"}`.
+
+Both plans are paid (about $7 and $6 a month) on purpose. The demo match has to keep playing
+until 31 January, and Render's free web services sleep when idle while its free databases expire
+after 30 days. The simulator resumes from the last stored ball after any restart or redeploy.
+Add a free uptime monitor on `/api/health` so you hear about outages before the graders do.
+
+Elsewhere: any Postgres that can run 24/7 works as `DATABASE_URL`. Neon's free tier caps
+compute hours, and at one write every 2 s it would be suspended before 31 January.
+
+**Notes:**
+
+1. **LLM quota.** Commentary makes up to one call per ball while at least one fan is connected
    (a WebSocket, or a REST read of the feed in the last minute). On a shared key it defaults to 20
    calls a minute, leaving headroom for moderation and Ask on a typical 30-requests-a-minute free
    tier; the remaining balls keep their data-only template line. With its own key
@@ -154,9 +166,9 @@ The app is a single Docker service: API, WebSocket hub, simulator, and the built
    Each purpose has its own circuit breaker, so commentary failures never switch moderation or
    Ask off, but they share one provider quota unless you give commentary its own key. Check
    `/api/health/details` as admin.
-5. `TRUST_PROXY` (default `1`) is the number of proxies in front of the app. It stops clients
+2. `TRUST_PROXY` (default `1`) is the number of proxies in front of the app. It stops clients
    choosing their own IP for the per-IP limits with a forged `X-Forwarded-For`.
-6. Check the live link: `npm run load -- https://<your-url> 50 10`, and add your URL at the top of
+3. Check the live link: `npm run load -- https://<your-url> 50 10`, and add your URL at the top of
    this README.
 
 Any Docker host works the same way (Railway, Fly.io, a VM). WebSockets need no extra setup.

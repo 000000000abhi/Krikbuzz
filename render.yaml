@@ -1,33 +1,38 @@
-# Render blueprint: one Docker web service on a plan that never sleeps (the demo simulator
-# must run 24/7). DATABASE_URL must point at a Postgres with no compute-hour cap, because the
-# simulator writes every 2 s (see README "Deploying"). REDIS_URL is optional.
+# Render Blueprint: Dashboard → New → Blueprint → pick this repo → Apply.
+# Creates the app (API + WebSocket hub + simulator + web client, one Docker service) and a
+# managed Postgres wired in automatically. Both are paid plans on purpose: the demo match must
+# run 24/7 until 31 Jan, and Render's free web services sleep while free databases expire after
+# 30 days. You are asked for two values only: ADMIN_PASSWORD and LLM_API_KEY.
+databases:
+  - name: krikbuzz-db
+    plan: basic-256mb
+    region: singapore
+    postgresMajorVersion: "16"
+    databaseName: krikbuzz
+    user: krikbuzz
+
 services:
   - type: web
     name: krikbuzz-live
     runtime: docker
     plan: starter
+    region: singapore
     healthCheckPath: /api/health
     autoDeploy: true
     envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: krikbuzz-db
+          property: connectionString
       - key: JWT_SECRET
         generateValue: true
-      - key: DATABASE_URL
-        sync: false
       - key: ADMIN_EMAIL
-        sync: false
+        value: admin@krikbuzz.live
       - key: ADMIN_PASSWORD
         sync: false
       - key: LLM_PROVIDER
         value: groq
       - key: LLM_API_KEY
         sync: false
-      # Optional: a separate key/provider for per-ball commentary so it can't use up the
-      # quota that chat moderation and Ask rely on.
-      - key: LLM_COMMENTARY_PROVIDER
-        sync: false
-      - key: LLM_COMMENTARY_API_KEY
-        sync: false
-      # LLM_COMMENTARY_RPM defaults to 20/min on a shared key (headroom for moderation and Ask)
-      # and 30/min (every ball) when commentary has its own key.
-      - key: REDIS_URL
-        sync: false
+      # Optional, add later in the dashboard: LLM_COMMENTARY_PROVIDER and LLM_COMMENTARY_API_KEY
+      # give per-ball commentary its own quota (then it covers every ball, 30/min).
