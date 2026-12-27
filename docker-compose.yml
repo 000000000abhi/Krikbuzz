@@ -28,12 +28,17 @@ services:
       INSTANCE_ID: api1
       DATABASE_URL: postgres://krikbuzz:krikbuzz@postgres:5432/krikbuzz
       REDIS_URL: redis://redis:6379
-      JWT_SECRET: ${JWT_SECRET:-change-me-in-production}
+      # Required: the server refuses to start in production with a missing or public secret.
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET (16+ random characters) before docker compose up}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@krikbuzz.live}
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin12345}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       LLM_PROVIDER: ${LLM_PROVIDER:-}
       LLM_API_KEY: ${LLM_API_KEY:-}
       LLM_MODEL: ${LLM_MODEL:-}
+      LLM_COMMENTARY_PROVIDER: ${LLM_COMMENTARY_PROVIDER:-}
+      LLM_COMMENTARY_API_KEY: ${LLM_COMMENTARY_API_KEY:-}
+      LLM_COMMENTARY_RPM: ${LLM_COMMENTARY_RPM:-30}
+    restart: unless-stopped
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }

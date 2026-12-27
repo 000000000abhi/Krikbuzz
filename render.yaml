@@ -1,5 +1,6 @@
-# Render blueprint: one Docker web service. Point DATABASE_URL at a Neon/Supabase Postgres
-# (Render's free Postgres expires after 30 days). REDIS_URL is optional (Upstash works).
+# Render blueprint: one Docker web service on a plan that never sleeps (the demo simulator
+# must run 24/7). DATABASE_URL must point at a Postgres with no compute-hour cap, because the
+# simulator writes every 2 s (see README "Deploying"). REDIS_URL is optional.
 services:
   - type: web
     name: krikbuzz-live
@@ -20,5 +21,13 @@ services:
         value: groq
       - key: LLM_API_KEY
         sync: false
+      # Optional: a separate key/provider for per-ball commentary so it can't use up the
+      # quota that chat moderation and Ask rely on.
+      - key: LLM_COMMENTARY_PROVIDER
+        sync: false
+      - key: LLM_COMMENTARY_API_KEY
+        sync: false
+      - key: LLM_COMMENTARY_RPM
+        value: "30"
       - key: REDIS_URL
         sync: false

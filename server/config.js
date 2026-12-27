@@ -11,10 +11,16 @@ const LLM_PRESETS = {
   openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
 };
 
-export function loadConfig(overrides = {}) {
+// Values that appear in this public repo and therefore must never protect a real deployment.
+export const PUBLIC_JWT_SECRETS = new Set(['dev-only-secret-change-me', 'change-me', 'change-me-in-production', 'secret']);
+export const PUBLIC_ADMIN_PASSWORDS = new Set(['admin12345', 'change-me', 'password', 'admin']);
+export const MAX_BALL_INTERVAL_MS = 2500; // the brief requires a ball at least every 3 s; leave headroom for I/O
+
+export function loadConfig(overrides = {}, { log = console, production = env.NODE_ENV === 'production' } = {}) {
   const provider = (overrides.llmProvider ?? env.LLM_PROVIDER ?? '').toLowerCase();
   const preset = LLM_PRESETS[provider] || {};
   const cfg = {
+    production,
     port: int(env.PORT, 8080),
     instanceId: env.INSTANCE_ID || `api-${crypto.randomBytes(3).toString('hex')}`,
     databaseUrl: env.DATABASE_URL || '',
@@ -25,9 +31,10 @@ export function loadConfig(overrides = {}) {
     adminEmail: env.ADMIN_EMAIL || 'admin@krikbuzz.live',
     adminPassword: env.ADMIN_PASSWORD || 'admin12345',
     runSimulator: bool(env.RUN_SIMULATOR, true),
-    ballIntervalMs: Math.min(3000, Math.max(200, int(env.BALL_INTERVAL_MS, 2000))),
+    ballIntervalMs: Math.min(MAX_BALL_INTERVAL_MS, Math.max(200, int(env.BALL_INTERVAL_MS, 2000))),
     demoOvers: int(env.DEMO_OVERS, 5),
     keepGames: int(env.KEEP_GAMES, 20),
+    demoMaxPauseMs: int(env.DEMO_MAX_PAUSE_MS, 5 * 60_000),
     chatLimit: int(env.CHAT_LIMIT, 5),
     chatWindowMs: int(env.CHAT_WINDOW_MS, 10_000),
     llm: {
@@ -36,15 +43,42 @@ export function loadConfig(overrides = {}) {
       apiKey: env.LLM_API_KEY || '',
       model: env.LLM_MODEL || preset.model || '',
       timeoutMs: int(env.LLM_TIMEOUT_MS, 4000),
-      maxCommentaryPerMinute: int(env.LLM_COMMENTARY_RPM, 25),
+      // 30/min covers every ball at the default 2 s interval; lower it to save quota.
+      maxCommentaryPerMinute: int(env.LLM_COMMENTARY_RPM, 30),
     },
     vapidSubject: env.VAPID_SUBJECT || 'mailto:admin@krikbuzz.live',
     clientDist: env.CLIENT_DIST || './client/dist',
     ...overrides,
   };
   cfg.llm.enabled = Boolean(cfg.llm.baseUrl && cfg.llm.apiKey && cfg.llm.model);
-  if (process.env.NODE_ENV === 'production' && cfg.jwtSecret === 'dev-only-secret-change-me') {
-    console.warn('[config] JWT_SECRET is not set; using an insecure development secret');
+  // Commentary is by far the heaviest LLM user (one call per ball), so it can use its own
+  // provider/key and never eats the quota that chat moderation and Ask depend on.
+  const cProvider = (env.LLM_COMMENTARY_PROVIDER || '').toLowerCase();
+  const cPreset = LLM_PRESETS[cProvider] || {};
+  cfg.llmCommentary = cfg.llmCommentary || {
+    ...cfg.llm,
+    provider: cProvider || cfg.llm.provider,
+    baseUrl: env.LLM_COMMENTARY_BASE_URL || cPreset.baseUrl || cfg.llm.baseUrl,
+    apiKey: env.LLM_COMMENTARY_API_KEY || cfg.llm.apiKey,
+    model: env.LLM_COMMENTARY_MODEL || cPreset.model || cfg.llm.model,
+  };
+  cfg.llmCommentary.enabled = Boolean(cfg.llmCommentary.baseUrl && cfg.llmCommentary.apiKey && cfg.llmCommentary.model);
+  cfg.ballIntervalMs = Math.min(MAX_BALL_INTERVAL_MS, Math.max(50, cfg.ballIntervalMs));
+
+  if (cfg.production) {
+    if (PUBLIC_JWT_SECRETS.has(cfg.jwtSecret) || cfg.jwtSecret.length < 16) {
+      // Anyone could forge an admin token with a secret published in this repo.
+      throw new Error('JWT_SECRET must be set to a private value of at least 16 characters in production');
+    }
+    if (PUBLIC_ADMIN_PASSWORDS.has(cfg.adminPassword)) {
+      // Never run production with the README's password. A random one keeps the site up.
+      cfg.adminPassword = crypto.randomBytes(12).toString('base64url');
+      cfg.adminPasswordGenerated = true;
+      log.warn(`[config] ADMIN_PASSWORD is unset or public; generated a one-off admin password for ${cfg.adminEmail}: ${cfg.adminPassword}`);
+    }
+    if (!cfg.databaseUrl) {
+      log.warn('[config] DATABASE_URL is not set: using embedded PGlite on local disk. Data is lost if this host has an ephemeral filesystem.');
+    }
   }
   return cfg;
 }
